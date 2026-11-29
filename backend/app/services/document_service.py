@@ -14,6 +14,7 @@ from app.models.accounting import Document, Invoice
 from app.models.tenancy import User, Workspace, WorkspaceSettings, utc_now
 from app.services.audit_service import record_audit_event
 from app.services.reconciliation_service import normalize_invoice_number
+from app.services.scanner_service import DocumentScanner, DocumentScanResult
 from app.services.storage_service import (
     MAX_DOCUMENT_BYTES,
     STREAM_CHUNK_SIZE,
@@ -47,6 +48,39 @@ def _clean_optional_text(
     return cleaned[:max_len]
 
 
+def _run_scanner_safely(
+    *,
+    scanner: DocumentScanner,
+    storage: DocumentStorage,
+    storage_key: str,
+) -> DocumentScanResult:
+    """Invoke the configured DocumentScanner synchronously and fail closed on any exception."""
+    try:
+        chunks = storage.open_stream(storage_key, chunk_size=STREAM_CHUNK_SIZE)
+        result = scanner.scan_stream(chunks)
+    except Exception as exc:
+        logger.warning(
+            "Document scanner raised unexpected error; failing closed: type=%s",
+            type(exc).__name__,
+        )
+        return DocumentScanResult(
+            verdict="FAILED",
+            scanner_engine="unknown",
+            outcome_category="scan_exception",
+        )
+
+    if result.verdict not in {"CLEAN", "INFECTED", "FAILED"}:
+        logger.warning(
+            "Document scanner returned unsupported verdict; failing closed."
+        )
+        return DocumentScanResult(
+            verdict="FAILED",
+            scanner_engine=result.scanner_engine or "unknown",
+            outcome_category="malformed_verdict",
+        )
+    return result
+
+
 def upload_workspace_document(
     db: Session,
     *,
@@ -56,12 +90,13 @@ def upload_workspace_document(
     raw_filename: str | None,
     declared_content_type: str | None,
     file_stream: BinaryIO,
+    scanner: DocumentScanner | None = None,
     supplier_name: str | None = None,
     invoice_number: str | None = None,
     create_draft_invoice: bool = True,
     ip_address: str | None = None,
 ) -> tuple[Document, uuid.UUID | None]:
-    """Validate and stream a document to storage, persist Document (+ optional draft Invoice), and emit audit."""
+    """Validate, stream, optionally scan synchronously, persist Document (+ optional draft Invoice), and emit audit."""
     expected_spec, safe_filename = validate_declared_upload_type(
         raw_filename=raw_filename,
         declared_content_type=declared_content_type,
@@ -96,8 +131,6 @@ def upload_workspace_document(
     )
 
     try:
-        # No real antivirus scanner is integrated in this milestone; scan_status remains PENDING
-        # and content delivery strictly requires explicit CLEAN verification.
         document = Document(
             id=document_id,
             workspace_id=workspace.id,
@@ -113,8 +146,22 @@ def upload_workspace_document(
         db.add(document)
         db.flush()
 
+        scan_result: DocumentScanResult | None = None
+        blob_deleted = False
+        if scanner is not None:
+            scan_result = _run_scanner_safely(
+                scanner=scanner,
+                storage=storage,
+                storage_key=stored.storage_key,
+            )
+            document.scan_status = scan_result.verdict
+            db.flush()
+            if scan_result.verdict == "INFECTED":
+                storage.delete(stored.storage_key)
+                blob_deleted = True
+
         draft_invoice_id: uuid.UUID | None = None
-        if create_draft_invoice:
+        if create_draft_invoice and document.scan_status not in {"INFECTED", "FAILED"}:
             ws_settings = db.scalar(
                 select(WorkspaceSettings).where(
                     WorkspaceSettings.workspace_id == workspace.id
@@ -159,17 +206,57 @@ def upload_workspace_document(
             event_type="document.uploaded",
             entity_type="document",
             entity_id=document.id,
-            summary=f"Uploaded document '{document.original_filename}' ({document.mime_type}, {document.scan_status}).",
+            summary=f"Uploaded document '{document.original_filename}' ({document.mime_type}, PENDING).",
             tone="neutral",
             metadata={
                 "documentId": str(document.id),
                 "mimeType": document.mime_type,
                 "byteSize": document.byte_size,
-                "scanStatus": document.scan_status,
+                "scanStatus": "PENDING",
                 "invoiceId": str(draft_invoice_id) if draft_invoice_id else None,
             },
             ip_address=ip_address,
         )
+
+        if scan_result is not None:
+            if scan_result.verdict == "CLEAN":
+                scan_tone = "success"
+                scan_summary = (
+                    f"Malware scan completed for '{document.original_filename}': CLEAN."
+                )
+            elif scan_result.verdict == "INFECTED":
+                scan_tone = "warning"
+                scan_summary = (
+                    f"Malware scan flagged '{document.original_filename}': INFECTED (binary deleted)."
+                )
+            else:
+                scan_tone = "warning"
+                scan_summary = (
+                    f"Malware scan could not verify '{document.original_filename}': FAILED (content blocked)."
+                )
+
+            record_audit_event(
+                db,
+                organization_id=workspace.organization_id,
+                workspace_id=workspace.id,
+                actor_user=actor,
+                event_type="document.scanned",
+                entity_type="document",
+                entity_id=document.id,
+                summary=scan_summary,
+                tone=scan_tone,
+                metadata={
+                    "documentId": str(document.id),
+                    "previousScanStatus": "PENDING",
+                    "scanStatus": scan_result.verdict,
+                    "scannerEngine": scan_result.scanner_engine,
+                    "outcomeCategory": scan_result.outcome_category,
+                    "blobDeleted": blob_deleted,
+                    "invoiceId": str(draft_invoice_id) if draft_invoice_id else None,
+                },
+                ip_address=ip_address,
+            )
+
         db.commit()
     except Exception:
         db.rollback()

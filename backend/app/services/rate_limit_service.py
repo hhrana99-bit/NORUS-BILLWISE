@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import math
+import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 
 from fastapi import Request, status
 from sqlalchemy import case
@@ -31,6 +33,7 @@ def check_and_increment_bucket(
     max_attempts: int,
     window_seconds: int,
     now: datetime | None = None,
+    rate_limit_message: str = "Too many authentication attempts. Please retry shortly.",
 ) -> None:
     """Atomically increment a PostgreSQL rate-limit bucket shared across all app workers."""
     current_time = now or utc_now()
@@ -103,7 +106,7 @@ def check_and_increment_bucket(
             raise AppError(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 code="RATE_LIMITED",
-                message="Too many authentication attempts. Please retry shortly.",
+                message=rate_limit_message,
                 details={"retryAfterSeconds": retry_after},
                 headers={"Retry-After": str(retry_after)},
             )
@@ -112,7 +115,7 @@ def check_and_increment_bucket(
         raise AppError(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             code="RATE_LIMITED",
-            message="Too many authentication attempts. Please retry shortly.",
+            message=rate_limit_message,
             details={"retryAfterSeconds": retry_after},
             headers={"Retry-After": str(retry_after)},
         )
@@ -156,3 +159,48 @@ def enforce_auth_rate_limit(
                 max_attempts=max_attempts,
                 window_seconds=window_seconds,
             )
+
+
+def enforce_document_rate_limit(
+    request: Request,
+    settings: Settings,
+    *,
+    action: Literal["upload", "stream"],
+    user_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+) -> None:
+    """Enforce multi-worker PostgreSQL upload/stream rate limits across user and workspace buckets."""
+    if not settings.rate_limit_enabled:
+        return
+
+    if action == "upload":
+        user_max = settings.document_upload_rate_limit_max_requests
+        workspace_max = settings.document_upload_workspace_rate_limit_max_requests
+        limit_message = "Too many document upload requests. Please retry shortly."
+    elif action == "stream":
+        user_max = settings.document_stream_rate_limit_max_requests
+        workspace_max = settings.document_stream_workspace_rate_limit_max_requests
+        limit_message = "Too many document content requests. Please retry shortly."
+    else:
+        raise ValueError(f"Unsupported document rate-limit action: {action!r}")
+
+    window_seconds = settings.document_rate_limit_window_seconds
+    user_part = _hash_identifier(str(user_id))
+    workspace_part = _hash_identifier(str(workspace_id))
+    session_factory: sessionmaker[Session] = request.app.state.session_factory
+
+    with session_factory() as rl_db:
+        check_and_increment_bucket(
+            rl_db,
+            bucket_key=f"doc_{action}:user:{user_part}",
+            max_attempts=user_max,
+            window_seconds=window_seconds,
+            rate_limit_message=limit_message,
+        )
+        check_and_increment_bucket(
+            rl_db,
+            bucket_key=f"doc_{action}:ws_user:{workspace_part}:{user_part}",
+            max_attempts=workspace_max,
+            window_seconds=window_seconds,
+            rate_limit_message=limit_message,
+        )

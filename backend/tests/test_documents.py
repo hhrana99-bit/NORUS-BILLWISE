@@ -5,9 +5,14 @@ import hashlib
 import io
 import json
 import os
+import socket
+import struct
+import threading
+import time
 import uuid
 from collections.abc import Callable, Generator
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,9 +36,17 @@ from app.models.review import AuditEvent
 from app.schemas.documents import DocumentDto, DocumentUploadResponse
 from app.services.document_service import (
     _clean_optional_text,
+    _run_scanner_safely,
     build_content_disposition,
     get_clean_document_stream,
     upload_workspace_document,
+)
+from app.services.scanner_service import (
+    ClamAVDocumentScanner,
+    DevStubCleanScanner,
+    DocumentScanResult,
+    build_document_scanner,
+    parse_clamd_instream_response,
 )
 from app.services.storage_service import (
     MAX_DOCUMENT_BYTES,
@@ -721,6 +734,7 @@ def pg_settings(pg_test_url: str, storage_root: Path) -> Settings:
         access_token_expire_minutes=15,
         refresh_token_expire_days=14,
         document_storage_root=str(storage_root),
+        document_scanner_mode="disabled",
     )
 
 
@@ -1424,3 +1438,531 @@ def test_document_scan_gating_safe_streaming_headers_rbac_csrf_and_isolation(
     assert missing_disk.status_code == 404
     assert missing_disk.json()["error"]["code"] == "DOCUMENT_CONTENT_NOT_FOUND"
     assert str(storage_root) not in missing_disk.text
+
+
+# ---------------------------------------------------------------------------
+# Batch 1: ClamAV zINSTREAM Scanner & Document Rate-Limit Tests
+# ---------------------------------------------------------------------------
+
+
+def _read_exact(conn: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = conn.recv(n - len(buf))
+        if not chunk:
+            raise EOFError("Unexpected EOF reading clamd mock stream")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+@contextmanager
+def _mock_clamd_tcp_server(
+    handler: Callable[[socket.socket, bytes], None],
+) -> Generator[tuple[str, int, list[bytes]], None, None]:
+    """Localhost TCP mock server implementing ClamAV zINSTREAM framing."""
+    captured_payloads: list[bytes] = []
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(8)
+    srv.settimeout(0.05)
+    host, port = srv.getsockname()
+    stop_event = threading.Event()
+
+    def _serve() -> None:
+        while not stop_event.is_set():
+            try:
+                conn, _addr = srv.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            with conn:
+                conn.settimeout(2.0)
+                cmd = _read_exact(conn, 10)
+                assert cmd == b"zINSTREAM\0"
+                received = bytearray()
+                while True:
+                    (chunk_len,) = struct.unpack("!I", _read_exact(conn, 4))
+                    if chunk_len == 0:
+                        break
+                    received.extend(_read_exact(conn, chunk_len))
+                payload = bytes(received)
+                captured_payloads.append(payload)
+                handler(conn, payload)
+
+    thread = threading.Thread(target=_serve, daemon=True)
+    thread.start()
+    try:
+        yield host, int(port), captured_payloads
+    finally:
+        stop_event.set()
+        srv.close()
+        thread.join(timeout=3.0)
+
+
+def test_clamav_scanner_instream_clean_infected_and_wire_framing() -> None:
+    payload = _pdf_bytes(140_000)
+    chunks = [payload[:40_000], b"", payload[40_000:100_000], payload[100_000:]]
+
+    # 1. CLEAN response
+    with _mock_clamd_tcp_server(
+        lambda conn, _data: conn.sendall(b"stream: OK\0")
+    ) as (host, port, received):
+        scanner = ClamAVDocumentScanner(host=host, port=port, timeout_seconds=2.0)
+        result = scanner.scan_stream(iter(chunks))
+
+    assert received == [payload]
+    assert result.verdict == "CLEAN"
+    assert result.scanner_engine == "clamav"
+    assert result.outcome_category == "clean"
+
+    # 2. INFECTED response never leaks virus signature name
+    with _mock_clamd_tcp_server(
+        lambda conn, _data: conn.sendall(b"stream: Eicar-Test-Signature FOUND\0")
+    ) as (host, port, received):
+        scanner = ClamAVDocumentScanner(host=host, port=port, timeout_seconds=2.0)
+        result = scanner.scan_stream(iter([payload[:2048]]))
+
+    assert received == [payload[:2048]]
+    assert result.verdict == "INFECTED"
+    assert result.scanner_engine == "clamav"
+    assert result.outcome_category == "malware_detected"
+    assert "Eicar" not in repr(result)
+
+
+@pytest.mark.parametrize(
+    "raw_response",
+    [
+        b"",
+        b"stream:",
+        b"garbage",
+        b"stream: OK\nstream: extra",
+        b"stream: Can't allocate memory ERROR\0",
+        b"stream: \xff\xfe FOUND\0",
+        b"OK",
+    ],
+)
+def test_clamd_response_parser_fails_closed_on_malformed_or_error(raw_response: bytes) -> None:
+    verdict, _cat = parse_clamd_instream_response(raw_response)
+    assert verdict == "FAILED"
+
+
+def test_clamav_scanner_fails_closed_on_timeout_unreachable_oversized_and_exceptions() -> None:
+    # 1. Timeout on slow response (and trickle timeout exceeding total deadline)
+    def _slow_handler(conn: socket.socket, _data: bytes) -> None:
+        time.sleep(0.35)
+        try:
+            conn.sendall(b"stream: OK\0")
+        except OSError:
+            pass
+
+    with _mock_clamd_tcp_server(_slow_handler) as (host, port, _received):
+        scanner = ClamAVDocumentScanner(host=host, port=port, timeout_seconds=0.1)
+        result = scanner.scan_stream(iter([b"%PDF-1.7\ntest"]))
+    assert result.verdict == "FAILED"
+    assert result.outcome_category == "scanner_timeout"
+
+    # 1b. Trickle response across multiple recv calls exceeding bounded total deadline
+    def _trickle_handler(conn: socket.socket, _data: bytes) -> None:
+        for ch in (b"s", b"t", b"r", b"e", b"a", b"m"):
+            time.sleep(0.04)
+            try:
+                conn.sendall(ch)
+            except OSError:
+                break
+
+    with _mock_clamd_tcp_server(_trickle_handler) as (host, port, _received):
+        trickle_scanner = ClamAVDocumentScanner(host=host, port=port, timeout_seconds=0.12)
+        trickle_res = trickle_scanner.scan_stream(iter([b"%PDF-1.7\ntest"]))
+    assert trickle_res.verdict == "FAILED"
+    assert trickle_res.outcome_category == "scanner_timeout"
+
+    # 2. Connection refused / closed local TCP port
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.bind(("127.0.0.1", 0))
+    closed_port = probe.getsockname()[1]
+    probe.close()
+
+    unreachable_scanner = ClamAVDocumentScanner(
+        host="127.0.0.1", port=closed_port, timeout_seconds=1.0
+    )
+    unreachable_res = unreachable_scanner.scan_stream(iter([b"%PDF-1.7\ntest"]))
+    assert unreachable_res.verdict == "FAILED"
+    assert unreachable_res.outcome_category == "scanner_unavailable"
+
+    # 3. Missing Unix socket fails closed cleanly
+    missing_sock_scanner = ClamAVDocumentScanner(
+        socket_path="/tmp/nonexistent-norus-clamd-test.sock",
+        timeout_seconds=1.0,
+    )
+    assert missing_sock_scanner.scan_stream(iter([b"%PDF-1.7"])).verdict == "FAILED"
+
+    # 4. Oversized response (> max_response_bytes) fails closed
+    with _mock_clamd_tcp_server(
+        lambda conn, _data: conn.sendall(b"A" * 5000 + b"\0")
+    ) as (host, port, _received):
+        oversize_scanner = ClamAVDocumentScanner(
+            host=host, port=port, timeout_seconds=2.0, max_response_bytes=512
+        )
+        oversize_res = oversize_scanner.scan_stream(iter([b"%PDF-1.7"]))
+    assert oversize_res.verdict == "FAILED"
+    assert oversize_res.outcome_category == "malformed_response"
+
+    # 5. Defensive wrapper catches unexpected scanner exceptions and invalid verdicts
+    class _ExplodingScanner:
+        def scan_stream(self, chunks: object) -> DocumentScanResult:
+            raise RuntimeError("boom /internal/secret/path")
+
+    class _BogusVerdictScanner:
+        def scan_stream(self, chunks: object) -> DocumentScanResult:
+            return DocumentScanResult(
+                verdict="SKIPPED_DEV",  # type: ignore[arg-type]
+                scanner_engine="bogus",
+                outcome_category="bogus",
+            )
+
+    fake_storage = SimpleNamespace(open_stream=lambda _k, chunk_size=65536: iter([b"%PDF-1.7"]))
+    assert _run_scanner_safely(
+        scanner=_ExplodingScanner(),  # type: ignore[arg-type]
+        storage=fake_storage,  # type: ignore[arg-type]
+        storage_key="k",
+    ).verdict == "FAILED"
+    assert _run_scanner_safely(
+        scanner=_BogusVerdictScanner(),  # type: ignore[arg-type]
+        storage=fake_storage,  # type: ignore[arg-type]
+        storage_key="k",
+    ).verdict == "FAILED"
+
+
+def test_build_document_scanner_enforces_mode_and_staging_prod_guard(pg_settings: Settings) -> None:
+    disabled_settings = replace(pg_settings, document_scanner_mode="disabled")
+    assert build_document_scanner(disabled_settings) is None
+
+    stub_settings = replace(pg_settings, document_scanner_mode="dev_stub_clean")
+    assert isinstance(build_document_scanner(stub_settings), DevStubCleanScanner)
+
+    clam_settings = replace(pg_settings, document_scanner_mode="clamav")
+    assert isinstance(build_document_scanner(clam_settings), ClamAVDocumentScanner)
+
+    prod_stub = SimpleNamespace(
+        app_env="production",
+        document_scanner_mode="dev_stub_clean",
+        clamav_host="127.0.0.1",
+        clamav_port=3310,
+        clamav_socket_path=None,
+        clamav_timeout_seconds=5.0,
+    )
+    with pytest.raises(ValueError, match="DOCUMENT_SCANNER_MODE"):
+        build_document_scanner(prod_stub)  # type: ignore[arg-type]
+
+
+def test_document_upload_synchronous_clamav_clean_infected_failed_and_audit_trail(
+    make_client: Callable[..., TestClient],
+    pg_settings: Settings,
+    db_session: Session,
+    storage_root: Path,
+) -> None:
+    uid = uuid.uuid4().hex[:8]
+    sample_pdf = _pdf_bytes(70_000)
+
+    # 1. CLEAN verdict via real TCP ClamAV protocol -> scanStatus=CLEAN, draft invoice created, /content streams 200
+    with _mock_clamd_tcp_server(
+        lambda conn, _data: conn.sendall(b"stream: OK\0")
+    ) as (host, port, captured):
+        clean_settings = replace(
+            pg_settings,
+            document_scanner_mode="clamav",
+            clamav_host=host,
+            clamav_port=port,
+            clamav_timeout_seconds=2.0,
+        )
+        client = make_client(custom_settings=clean_settings)
+        reg = _register_user(client, prefix="scan_ok", org_name=f"Scan Firm {uid}")
+        ws_id = reg["workspace"]["workspaceId"]
+
+        clean_resp = client.post(
+            f"/api/v1/workspaces/{ws_id}/documents",
+            headers=_csrf_headers(client),
+            files={"file": ("clean_invoice.pdf", sample_pdf, "application/pdf")},
+        )
+        assert clean_resp.status_code == 201, clean_resp.text
+        clean_body = clean_resp.json()
+        clean_doc_id = clean_body["document"]["id"]
+        assert clean_body["document"]["scanStatus"] == "CLEAN"
+        assert clean_body["invoiceId"] is not None
+        assert captured == [sample_pdf]
+
+        stream_resp = client.get(
+            f"/api/v1/workspaces/{ws_id}/documents/{clean_doc_id}/content"
+        )
+        assert stream_resp.status_code == 200
+        assert stream_resp.content == sample_pdf
+
+    # 2. INFECTED verdict -> Document row & audit events preserved, binary deleted, no draft invoice, /content 403
+    with _mock_clamd_tcp_server(
+        lambda conn, _data: conn.sendall(b"stream: Eicar-Test-Signature FOUND\0")
+    ) as (host, port, _captured):
+        infected_settings = replace(
+            pg_settings,
+            document_scanner_mode="clamav",
+            clamav_host=host,
+            clamav_port=port,
+            clamav_timeout_seconds=2.0,
+        )
+        inf_client = make_client(custom_settings=infected_settings)
+        inf_reg = _register_user(inf_client, prefix="scan_inf", org_name=f"Inf Firm {uid}")
+        inf_ws_id = inf_reg["workspace"]["workspaceId"]
+
+        inf_resp = inf_client.post(
+            f"/api/v1/workspaces/{inf_ws_id}/documents",
+            headers=_csrf_headers(inf_client),
+            files={"file": ("infected.pdf", sample_pdf, "application/pdf")},
+        )
+        assert inf_resp.status_code == 201, inf_resp.text
+        inf_body = inf_resp.json()
+        inf_doc_id = uuid.UUID(inf_body["document"]["id"])
+        assert inf_body["document"]["scanStatus"] == "INFECTED"
+        assert inf_body["invoiceId"] is None
+        assert "Eicar" not in inf_resp.text
+        assert host not in inf_resp.text
+
+        db_inf_doc = db_session.get(Document, inf_doc_id)
+        assert db_inf_doc is not None
+        assert db_inf_doc.scan_status == "INFECTED"
+        assert not (storage_root / db_inf_doc.storage_key).exists()
+
+        inf_events = list(
+            db_session.scalars(
+                select(AuditEvent)
+                .where(
+                    AuditEvent.workspace_id == uuid.UUID(inf_ws_id),
+                    AuditEvent.entity_id == inf_doc_id,
+                )
+                .order_by(AuditEvent.created_at.asc(), AuditEvent.id.asc())
+            )
+        )
+        assert [ev.event_type for ev in inf_events] == ["document.uploaded", "document.scanned"]
+        scan_ev = inf_events[1]
+        assert scan_ev.tone == "warning"
+        assert scan_ev.event_metadata["scanStatus"] == "INFECTED"
+        assert scan_ev.event_metadata["blobDeleted"] is True
+        assert scan_ev.event_metadata["scannerEngine"] == "clamav"
+        assert scan_ev.event_metadata["outcomeCategory"] == "malware_detected"
+        assert "Eicar" not in json.dumps(scan_ev.event_metadata)
+        assert str(storage_root) not in json.dumps(scan_ev.event_metadata)
+        assert host not in json.dumps(scan_ev.event_metadata)
+
+        blocked_inf = inf_client.get(
+            f"/api/v1/workspaces/{inf_ws_id}/documents/{inf_doc_id}/content"
+        )
+        assert blocked_inf.status_code == 403
+        assert blocked_inf.json()["error"]["code"] == "DOCUMENT_INFECTED"
+
+    # 3. FAILED verdict (scanner unreachable) -> fails closed to FAILED, /content 409
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.bind(("127.0.0.1", 0))
+    dead_port = probe.getsockname()[1]
+    probe.close()
+
+    failed_settings = replace(
+        pg_settings,
+        document_scanner_mode="clamav",
+        clamav_host="127.0.0.1",
+        clamav_port=dead_port,
+        clamav_timeout_seconds=1.0,
+    )
+    fail_client = make_client(custom_settings=failed_settings)
+    fail_reg = _register_user(fail_client, prefix="scan_fail", org_name=f"Fail Firm {uid}")
+    fail_ws_id = fail_reg["workspace"]["workspaceId"]
+
+    fail_resp = fail_client.post(
+        f"/api/v1/workspaces/{fail_ws_id}/documents",
+        headers=_csrf_headers(fail_client),
+        files={"file": ("unscanned.pdf", sample_pdf, "application/pdf")},
+    )
+    assert fail_resp.status_code == 201, fail_resp.text
+    fail_body = fail_resp.json()
+    fail_doc_id = uuid.UUID(fail_body["document"]["id"])
+    assert fail_body["document"]["scanStatus"] == "FAILED"
+    assert fail_body["invoiceId"] is None
+    assert str(dead_port) not in fail_resp.text
+
+    blocked_fail = fail_client.get(
+        f"/api/v1/workspaces/{fail_ws_id}/documents/{fail_doc_id}/content"
+    )
+    assert blocked_fail.status_code == 409
+    assert blocked_fail.json()["error"]["code"] == "DOCUMENT_SCAN_NOT_CLEAN"
+
+    # 4. dev_stub_clean works in test env and emits document.scanned audit event
+    stub_settings = replace(pg_settings, document_scanner_mode="dev_stub_clean")
+    stub_client = make_client(custom_settings=stub_settings)
+    stub_reg = _register_user(stub_client, prefix="scan_stub", org_name=f"Stub Firm {uid}")
+    stub_ws_id = stub_reg["workspace"]["workspaceId"]
+    stub_resp = stub_client.post(
+        f"/api/v1/workspaces/{stub_ws_id}/documents",
+        headers=_csrf_headers(stub_client),
+        files={"file": ("stub.pdf", _pdf_bytes(1024), "application/pdf")},
+    )
+    assert stub_resp.status_code == 201
+    assert stub_resp.json()["document"]["scanStatus"] == "CLEAN"
+    assert stub_resp.json()["invoiceId"] is not None
+
+
+def test_document_upload_and_stream_rate_limiting_workspace_and_fail_closed(
+    make_client: Callable[..., TestClient],
+    pg_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uid = uuid.uuid4().hex[:8]
+    rl_settings = replace(
+        pg_settings,
+        document_scanner_mode="dev_stub_clean",
+        rate_limit_enabled=True,
+        document_rate_limit_window_seconds=60,
+        document_upload_workspace_rate_limit_max_requests=2,
+        document_upload_rate_limit_max_requests=3,
+        document_stream_workspace_rate_limit_max_requests=2,
+        document_stream_rate_limit_max_requests=3,
+    )
+    admin_client = make_client(custom_settings=rl_settings, raise_server_exceptions=False)
+    second_user_client = make_client(custom_settings=rl_settings)
+    viewer_client = make_client(custom_settings=rl_settings)
+
+    reg_admin = _register_user(admin_client, prefix="rl_adm", org_name=f"RL Firm {uid}")
+    org_id = reg_admin["organization"]["id"]
+    ws1_id = reg_admin["workspace"]["workspaceId"]
+
+    ws2_resp = admin_client.post(
+        f"/api/v1/organizations/{org_id}/workspaces",
+        headers=_csrf_headers(admin_client),
+        json={
+            "name": "Second RL Workspace",
+            "workspaceCode": f"RL2-{uid}".upper(),
+            "legalEntityName": "Second RL Workspace Pvt Ltd",
+        },
+    )
+    assert ws2_resp.status_code == 201
+    ws2_id = ws2_resp.json()["workspace"]["id"]
+
+    reg_u2 = _register_user(second_user_client, prefix="rl_u2", full_name="Second Uploader")
+    reg_view = _register_user(viewer_client, prefix="rl_view", full_name="Limited Viewer")
+    _onboard_to_workspace(
+        admin_client,
+        org_id=org_id,
+        workspace_id=ws1_id,
+        member_client=second_user_client,
+        member_email=reg_u2["user"]["email"],
+        workspace_role="UPLOADER",
+    )
+    _onboard_to_workspace(
+        admin_client,
+        org_id=org_id,
+        workspace_id=ws1_id,
+        member_client=viewer_client,
+        member_email=reg_view["user"]["email"],
+        workspace_role="VIEWER",
+    )
+
+    tiny_pdf = _pdf_bytes(1024)
+    anon_client = make_client(custom_settings=rl_settings)
+
+    # Auth/CSRF/RBAC/404 run BEFORE upload rate-limit consumption (401/403 preserved, buckets untouched)
+    for _ in range(4):
+        assert (
+            anon_client.post(
+                f"/api/v1/workspaces/{ws1_id}/documents",
+                files={"file": ("anon.pdf", tiny_pdf, "application/pdf")},
+            ).status_code
+            in {401, 403}
+        )
+        assert (
+            admin_client.post(
+                f"/api/v1/workspaces/{ws1_id}/documents",
+                files={"file": ("nocsrf.pdf", tiny_pdf, "application/pdf")},
+            ).status_code
+            == 403
+        )
+        assert (
+            viewer_client.post(
+                f"/api/v1/workspaces/{ws1_id}/documents",
+                headers=_csrf_headers(viewer_client),
+                files={"file": ("viewer.pdf", tiny_pdf, "application/pdf")},
+            ).status_code
+            == 403
+        )
+
+    # Admin uploads 2 files in ws1 -> allowed; 3rd in ws1 -> 429 RATE_LIMITED with Retry-After
+    clean_doc_ids: list[str] = []
+    for i in range(2):
+        r = admin_client.post(
+            f"/api/v1/workspaces/{ws1_id}/documents",
+            headers=_csrf_headers(admin_client),
+            files={"file": (f"u{i}.pdf", tiny_pdf, "application/pdf")},
+        )
+        assert r.status_code == 201, r.text
+        clean_doc_ids.append(r.json()["document"]["id"])
+
+    ws1_blocked = admin_client.post(
+        f"/api/v1/workspaces/{ws1_id}/documents",
+        headers=_csrf_headers(admin_client),
+        files={"file": ("u3.pdf", tiny_pdf, "application/pdf")},
+    )
+    assert ws1_blocked.status_code == 429
+    assert ws1_blocked.json()["error"]["code"] == "RATE_LIMITED"
+    assert int(ws1_blocked.headers["Retry-After"]) >= 1
+
+    # Admin user-level bucket already has 3 hits (2 ok + 1 ws_user attempt -> user bucket=3),
+    # or switching to ws2 cannot bypass the user-level upload limit:
+    ws2_blocked = admin_client.post(
+        f"/api/v1/workspaces/{ws2_id}/documents",
+        headers=_csrf_headers(admin_client),
+        files={"file": ("ws2.pdf", tiny_pdf, "application/pdf")},
+    )
+    assert ws2_blocked.status_code == 429
+    assert int(ws2_blocked.headers["Retry-After"]) >= 1
+
+    # Separate user in ws1 is NOT blocked by admin's exhausted bucket
+    u2_upload = second_user_client.post(
+        f"/api/v1/workspaces/{ws1_id}/documents",
+        headers=_csrf_headers(second_user_client),
+        files={"file": ("u2.pdf", tiny_pdf, "application/pdf")},
+    )
+    assert u2_upload.status_code == 201, u2_upload.text
+    u2_doc_id = u2_upload.json()["document"]["id"]
+
+    # Content-stream rate limiting (use second_user_client whose stream bucket is fresh)
+    # Cross-workspace 404 probe does NOT consume stream quota
+    assert (
+        second_user_client.get(
+            f"/api/v1/workspaces/{ws2_id}/documents/{u2_doc_id}/content"
+        ).status_code
+        == 404
+    )
+
+    for _ in range(2):
+        ok_stream = second_user_client.get(
+            f"/api/v1/workspaces/{ws1_id}/documents/{clean_doc_ids[0]}/content"
+        )
+        assert ok_stream.status_code == 200
+
+    stream_blocked = second_user_client.get(
+        f"/api/v1/workspaces/{ws1_id}/documents/{clean_doc_ids[0]}/content"
+    )
+    assert stream_blocked.status_code == 429
+    assert stream_blocked.json()["error"]["code"] == "RATE_LIMITED"
+    assert int(stream_blocked.headers["Retry-After"]) >= 1
+
+    # Fail-closed when PostgreSQL rate-limit check raises DB error
+    def _db_boom(*_args: object, **_kwargs: object) -> None:
+        raise OperationalError("SELECT auth_rate_limit_buckets", {}, Exception("db down"))
+
+    monkeypatch.setattr(
+        "app.services.rate_limit_service.check_and_increment_bucket",
+        _db_boom,
+    )
+    rl_db_err = admin_client.get(
+        f"/api/v1/workspaces/{ws1_id}/documents/{clean_doc_ids[0]}/content"
+    )
+    assert rl_db_err.status_code == 500
+    assert rl_db_err.json()["error"]["code"] == "INTERNAL_ERROR"

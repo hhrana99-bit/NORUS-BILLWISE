@@ -65,6 +65,12 @@ class Settings(BaseSettings):
         ),
     )
     document_storage_root: str = "./var/documents"
+    document_scanner_mode: Literal["clamav", "dev_stub_clean", "disabled"] = "clamav"
+    clamav_host: str = "127.0.0.1"
+    clamav_port: int = 3310
+    clamav_socket_path: str | None = None
+    clamav_timeout_seconds: float = 10.0
+
     db_echo: bool = False
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 14
@@ -76,6 +82,11 @@ class Settings(BaseSettings):
     login_rate_limit_max_attempts: int = 10
     register_rate_limit_max_attempts: int = 10
     refresh_rate_limit_max_attempts: int = 30
+    document_rate_limit_window_seconds: int = 60
+    document_upload_rate_limit_max_requests: int = 30
+    document_upload_workspace_rate_limit_max_requests: int = 20
+    document_stream_rate_limit_max_requests: int = 120
+    document_stream_workspace_rate_limit_max_requests: int = 60
 
     @field_validator("cors_origins", mode="before")
     @classmethod
@@ -105,6 +116,27 @@ class Settings(BaseSettings):
             raise ValueError("DOCUMENT_STORAGE_ROOT cannot be blank.")
         self.document_storage_root = self.document_storage_root.strip()
 
+        if "\x00" in self.clamav_host:
+            raise ValueError("CLAMAV_HOST contains invalid NUL characters.")
+        self.clamav_host = self.clamav_host.strip()
+
+        if self.clamav_socket_path is not None:
+            if "\x00" in self.clamav_socket_path:
+                raise ValueError("CLAMAV_SOCKET_PATH contains invalid NUL characters.")
+            cleaned_socket = self.clamav_socket_path.strip()
+            self.clamav_socket_path = cleaned_socket or None
+
+        if self.document_scanner_mode == "clamav" and not self.clamav_socket_path and not self.clamav_host:
+            raise ValueError(
+                "CLAMAV_HOST cannot be blank when DOCUMENT_SCANNER_MODE is 'clamav' without CLAMAV_SOCKET_PATH."
+            )
+
+        if not (1 <= self.clamav_port <= 65535):
+            raise ValueError("CLAMAV_PORT must be between 1 and 65535.")
+
+        if self.clamav_timeout_seconds <= 0 or self.clamav_timeout_seconds > 120:
+            raise ValueError("CLAMAV_TIMEOUT_SECONDS must be > 0 and <= 120.")
+
         if self.access_token_expire_minutes < 1:
             raise ValueError("ACCESS_TOKEN_EXPIRE_MINUTES must be at least 1.")
 
@@ -114,13 +146,17 @@ class Settings(BaseSettings):
         if self.invitation_expire_hours < 1:
             raise ValueError("INVITATION_EXPIRE_HOURS must be at least 1.")
 
-        if self.rate_limit_window_seconds < 1:
+        if self.rate_limit_window_seconds < 1 or self.document_rate_limit_window_seconds < 1:
             raise ValueError("RATE_LIMIT_WINDOW_SECONDS must be at least 1.")
 
         if (
             self.login_rate_limit_max_attempts < 1
             or self.register_rate_limit_max_attempts < 1
             or self.refresh_rate_limit_max_attempts < 1
+            or self.document_upload_rate_limit_max_requests < 1
+            or self.document_upload_workspace_rate_limit_max_requests < 1
+            or self.document_stream_rate_limit_max_requests < 1
+            or self.document_stream_workspace_rate_limit_max_requests < 1
         ):
             raise ValueError("Rate limit max attempts must be at least 1.")
 
@@ -162,6 +198,10 @@ class Settings(BaseSettings):
             if not self.cookie_secure:
                 raise ValueError(
                     "COOKIE_SECURE must be true in staging and production environments."
+                )
+            if self.document_scanner_mode != "clamav":
+                raise ValueError(
+                    "DOCUMENT_SCANNER_MODE must be 'clamav' in staging and production environments."
                 )
             if "CHANGE_ME" in secret_value.upper():
                 raise ValueError(

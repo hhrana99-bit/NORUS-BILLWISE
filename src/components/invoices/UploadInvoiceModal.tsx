@@ -99,7 +99,7 @@ export function UploadInvoiceModal({
     setErrorMsg('');
     setSubmitting(true);
     try {
-      await uploadInvoiceFile({
+      const result = await uploadInvoiceFile({
         file: selectedFile,
         supplierName: supplierName.trim() || undefined,
         invoiceNumber: invoiceNumber.trim() || undefined,
@@ -107,6 +107,18 @@ export function UploadInvoiceModal({
       setSelectedFile(null);
       setSupplierName('');
       setInvoiceNumber('');
+      if (result.scanStatus === 'INFECTED') {
+        setErrorMsg(
+          'Upload blocked: malware scanning flagged this file as INFECTED and purged it from storage.'
+        );
+        return;
+      }
+      if (result.scanStatus === 'FAILED') {
+        setErrorMsg(
+          'Upload recorded, but malware scanning could not verify the file (status: FAILED). Content streaming and draft creation remain blocked.'
+        );
+        return;
+      }
       onClose();
     } catch (err) {
       setErrorMsg(formatApiErrorMessage(err));

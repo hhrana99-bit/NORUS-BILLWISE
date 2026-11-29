@@ -1,27 +1,29 @@
 # NEXT_TASK — Exact Next Recommended Development Task
 
-## Baseline & Checkpoint (`4a6a9c063df9182d2d2509b77c4781e591a04d1d` + Task 002.8.2 + Task 002.7.1)
+## Baseline & Checkpoint (`15ec27dc80156039f357bf11726a0a75c172394f` + Task 002.9 Batch 1)
 
-Remote `main` (`4a6a9c063df9182d2d2509b77c4781e591a04d1d`) includes Task 002.7 (`2fdde31f`) and Task 002.8 (`4a6a9c06`). Local workspace changes include Task 002.8.2 (`vite.config.ts` `loadEnv` production Demo Mode warning check + expanded 25-test regression suite + doc alignment) and Task 002.7.1 (corrected `backend/tests/test_reports_and_audit.py:519` `Reviewer Note` assertion to match `InvoiceCreateRequest` `_clean_optional_note` `.strip()` persistence behavior).
+Remote `main` (`15ec27dc80156039f357bf11726a0a75c172394f`) passed GitHub Actions CI #30 (`45695099597`: Frontend Node 22 + Backend Python 3.12 / PostgreSQL 16 `130 passed, 0 failed`).
 
-**Immediate CI Verification Prerequisite:** Run GitHub Actions CI (Node 22 frontend + Python 3.12 / PostgreSQL 16 `pytest -v -ra` expecting `130 passed, 0 failed`) on a dedicated feature branch and run live browser QA with both `VITE_DEMO_MODE="false"` and `VITE_DEMO_MODE="true"` before merging. Remove or retire temporary Demo Mode before controlled customer pilot release.
+**Task 002.9 Batch 1 Implemented (Awaiting CI Verification):**
+- Synchronous `DocumentScanner` protocol + `ClamAVDocumentScanner` (`zINSTREAM` TCP/Unix sockets, bounded timeouts, fail-closed `PENDING -> CLEAN | INFECTED | FAILED` transitions), `INFECTED` binary deletion preserving `Document` + `document.scanned` audit trail, strict staging/production `clamav` mode enforcement, PostgreSQL upload/content-stream rate limits (`429 RATE_LIMITED` + `Retry-After`), and minimal frontend `DocumentPreview`/`UploadInvoiceModal` status compatibility.
+- **Immediate Verification Prerequisite:** Run GitHub Actions CI (`verify-frontend` + `verify-backend` `pytest -v -ra` against Python 3.12 & PostgreSQL 16) on a feature branch to confirm all existing and new Batch 1 tests pass.
 
 ---
 
-## Immediate Next Implementation Batch: NORUS BILLWISE TASK 002.9 — Document Malware Scanning Pipeline, Object Storage & Controlled Pilot Readiness
+## Immediate Next Implementation Batch: NORUS BILLWISE TASK 002.9 — BATCH 2 (Production Object Storage & Orphan Cleanup)
 
 ### Objective
-Enable end-to-end controlled accounting-firm pilot testing by moving uploaded invoice binaries through a real malware-scanning lifecycle (`PENDING -> CLEAN | INFECTED | FAILED`) so verified `CLEAN` PDFs/images stream safely in Review Centre, adding production object storage support, and hardening deployment/rate-limit controls.
+Enable durable, multi-instance object storage for pilot and production deployments alongside safe orphan-blob cleanup without breaking `LocalFilesystemStorage` for local development/tests.
 
-### Deliverables
+### Deliverables (Remaining Task 002.9 Scope)
 
-1. **Malware Scanning Pipeline (`ClamAV` / Scanner Port)**
-   - Implement a `DocumentScanner` service port with ClamAV (`clamd`) adapter and explicit quarantine/failure transitions (`PENDING -> CLEAN | INFECTED | FAILED`), preserving `CLEAN`-only gating on `/documents/{documentId}/content` and emitting `document.scanned` audit events.
-   - Add per-user/workspace upload and content-stream rate limits.
-2. **Production Object Storage (`S3` / `MinIO` Adapter) & Cleanup**
-   - Implement an `S3DocumentStorage` adapter alongside `LocalFilesystemStorage` behind `DocumentStorage` with SSE encryption options and orphan-blob lifecycle cleanup.
-3. **Controlled Pilot Deployment & Live Full-Stack E2E Verification**
-   - Provide pilot HTTPS / reverse-proxy Docker Compose configuration (`COOKIE_SECURE=true`, `CORS_ORIGINS`, `TRUSTED_PROXIES`, persistent volumes), verify `SELECT`/`INSERT`-only DBA role guidance on append-only audit tables, and run end-to-end Playwright Chromium verification against live FastAPI + PostgreSQL 16 across all 6 UI routes.
+1. **Batch 2 — Production Object Storage (`S3` / `MinIO` Adapter) & Orphan Blob Cleanup**
+   - Implement an `S3DocumentStorage` adapter alongside `LocalFilesystemStorage` behind the existing `DocumentStorage` interface (supporting SSE encryption options and bounded chunk streaming).
+   - Implement safe orphan-blob cleanup mechanics for failed/abandoned uploads while strictly preserving `Document` metadata and audit trails.
+2. **Batch 3 — Controlled Pilot Deployment Config, Demo Mode Retirement & Live Full-Stack E2E**
+   - Provide pilot Docker Compose + HTTPS reverse-proxy deployment configuration (`COOKIE_SECURE=true`, `CORS_ORIGINS`, `TRUSTED_PROXIES`, `clamd`, persistent PostgreSQL/storage volumes) and `SELECT`/`INSERT`-only DBA role guidance on `review_actions` and `audit_events`.
+   - Retire temporary `VITE_DEMO_MODE` login bypass before pilot customer access.
+   - Run live Playwright Chromium E2E verification against FastAPI + PostgreSQL 16 + `clamd` across all 6 UI routes.
 
 ---
 

@@ -1,16 +1,32 @@
 # STATUS — Project Progress
 
-**Current Milestone:** Task 002.7.1 (Backend CI Failure Investigation & Fix on top of Task 002.8.2 & `main` `4a6a9c063df9182d2d2509b77c4781e591a04d1d`)
-**Status:** Task 002.7.1 minimal test fix applied in `backend/tests/test_reports_and_audit.py` (awaiting remote GitHub Actions Python 3.12 + PostgreSQL 16 verification); Task 002.8.2 Vite production env hardening & 25-test frontend regression suite passing locally.
+**Current Milestone:** Task 002.9 — Batch 1 (Malware Scanning Pipeline + Document Rate Limiting on top of `main` `15ec27dc80156039f357bf11726a0a75c172394f`)
+**Status:** Batch 1 implemented cleanly (pending GitHub Actions Python 3.12 + PostgreSQL 16 `pytest` verification). Task 002.9 remains in progress — Batch 2 (`S3`/`MinIO` + orphan-blob cleanup) and Batch 3 (pilot Docker/HTTPS config, Demo Mode retirement, Playwright full-stack E2E) remain pending.
 
 ---
 
-## Completed Work in Task 002.7.1 (Backend CI Test Stabilization)
+## Completed Work in Task 002.9 — Batch 1 (Malware Scanning Pipeline + Document Rate Limiting)
 
-1. **Confirmed Root Cause & Minimal Fix (`backend/tests/test_reports_and_audit.py:519`)**
-   - GitHub Actions CI #27 (`45584229786`, `2fdde31f`) & CI #28 (`45586606505`, `4a6a9c06`) passed Frontend Node 22 and Alembic PG16 `upgrade head`, with `129 passed, 1 failed` out of `130` collected tests in `pytest -v -ra` (`test_reports_csv_export_rbac_formula_safety_limits_and_audit`).
-   - Confirmed flow: `InvoiceCreateRequest.validate_reviewer_note` (`backend/app/schemas/invoices.py`) calls `_clean_optional_note`, which applies `.strip()` before persisting `reviewer_note`, turning `"  @SUM(A1:A9) check\tnote"` into `"@SUM(A1:A9) check\tnote"`. `sanitize_csv_cell` (`backend/app/services/report_service.py`) then prefixes `"@"` with `"'"`, producing `"'@SUM(A1:A9) check\tnote"`.
-   - Updated line 519 assertion in `backend/tests/test_reports_and_audit.py` from `"'  @SUM(A1:A9) check\tnote"` to `"'@SUM(A1:A9) check\tnote"` without altering `_clean_optional_note`, `sanitize_csv_cell`, invoice arithmetic, auth, CSRF, RBAC, or tenancy controls.
+1. **Replaceable Malware Scanner Port & Synchronous ClamAV `zINSTREAM` Adapter (`backend/app/services/scanner_service.py`, `backend/app/core/config.py`, `backend/.env.example`)**
+   - Defined `DocumentScanner` protocol, `DocumentScanResult` (`verdict`, `scanner_engine`, `outcome_category`), strict stdlib-socket `ClamAVDocumentScanner` (`zINSTREAM` framing over TCP or Unix domain sockets with wall-clock deadline timeout and bounded response parsing), and `DevStubCleanScanner` (`development`/`test` only).
+   - Added `DOCUMENT_SCANNER_MODE` (`clamav` default; `dev_stub_clean` / `disabled` rejected in `staging` and `production`), `CLAMAV_HOST`, `CLAMAV_PORT`, `CLAMAV_SOCKET_PATH`, `CLAMAV_TIMEOUT_SECONDS`, and document rate-limit settings with startup validation and `.env.example` documentation.
+2. **Fail-Closed Scan Lifecycle & Audit Trail (`backend/app/services/document_service.py`, `backend/app/api/v1/documents.py`)**
+   - Integrated synchronous `PENDING -> CLEAN | INFECTED | FAILED` transitions in `upload_workspace_document` via `get_document_scanner`.
+   - On `INFECTED`: deletes the uploaded binary immediately while preserving the `Document` row (`scan_status='INFECTED'`), omits draft invoice creation, emits `document.uploaded` + `document.scanned` (`blobDeleted: true`, no virus signature/path/host leakage), and blocks `/content` (`403 DOCUMENT_INFECTED`).
+   - On `FAILED` (timeout, connection error, malformed output, or scanner exception): persists `scan_status='FAILED'` (never falls back to `CLEAN`), omits draft invoice creation, emits `document.scanned`, and blocks `/content` (`409 DOCUMENT_SCAN_NOT_CLEAN`).
+3. **Document Upload & Content-Stream Rate Limiting (`backend/app/services/rate_limit_service.py`, `backend/app/api/v1/documents.py`)**
+   - Extended PostgreSQL multi-worker `auth_rate_limit_buckets` with `enforce_document_rate_limit` for `POST /documents` (`upload`) and `GET /documents/{documentId}/content` (`stream`) using both user-wide (`doc_{action}:user:...`) and workspace+user (`doc_{action}:ws_user:...`) buckets so workspace switching cannot bypass limits.
+   - Enforced `enforce_document_rate_limit` after authentication, CSRF, and workspace RBAC checks (`401`/`403`/`404` preserved without consuming quota), returning `HTTP 429 RATE_LIMITED` + `Retry-After` on limit breach and failing closed (`500 INTERNAL_ERROR`) on DB error.
+4. **Minimal Frontend Compatibility & Unit/Integration Tests (`src/components/invoices/DocumentPreview.tsx`, `src/components/invoices/UploadInvoiceModal.tsx`, `src/state/WorkspaceContext.tsx`, `backend/tests/test_documents.py`, `backend/tests/test_config.py`)**
+   - Updated `DocumentPreview.tsx` and `UploadInvoiceModal.tsx` to surface distinct `PENDING`, `INFECTED`, `FAILED`, and `SKIPPED_DEV` states cleanly without altering existing UI flows.
+   - Added config validation tests, `ClamAVDocumentScanner` mock-socket wire/timeout/malformed-response unit tests, full PostgreSQL upload scan & audit tests, and upload/stream rate-limit integration tests.
+
+---
+
+## Completed Work in Task 002.7.1 – 002.7.3 (Backend CI Stabilization — Merged on `main` `15ec27dc80156039f357bf11726a0a75c172394f`)
+
+1. **Confirmed Root Cause & Fix (`backend/tests/test_reports_and_audit.py:519`)**
+   - Aligned `Reviewer Note` CSV assertion with `InvoiceCreateRequest` `_clean_optional_note` `.strip()` persistence behavior (`"'@SUM(A1:A9) check\tnote"`), resolving the CI #27/#28 failure and passing GitHub Actions CI #30 (`45695099597`: `130 passed, 0 failed`).
 
 ---
 
@@ -66,17 +82,17 @@
 
 ## Implemented vs. Deferred & MVP-Readiness Boundary
 
-- **GitHub Actions Remote CI Status (Observed & Pending Re-Run):**
-  - CI #26 (`45016892293`, Task 002.6 `7d4783dc`): Backend `PASS` / Frontend `PASS`.
-  - CI #27 (`45584229786`, Task 002.7 `2fdde31f`) & CI #28 (`45586606505`, Task 002.8 `4a6a9c06`): Frontend Node 22 (`PASS`), Backend compile & Alembic PG16 upgrade (`PASS`), Backend `pytest -v -ra` (`129 passed, 1 failed` on `backend/tests/test_reports_and_audit.py::test_reports_csv_export_rbac_formula_safety_limits_and_audit`).
-  - Task 002.7.1 fixes the test assertion in `backend/tests/test_reports_and_audit.py:519` locally; full `pytest -v -ra` (`130 passed, 0 failed`) awaits Python 3.12 + PostgreSQL 16 CI execution.
-- **Locally Executed & Passing (Container):** React TypeScript lint (`npm run lint`), 25 frontend unit tests (`npm test`), production bundle (`npm run build`), `VITE_DEMO_MODE=true` toggle build, `npm audit`, and Python bytecode compilation (`python3 -m compileall -q backend/app backend/alembic backend/tests`).
-- **Locally Blocked:** Live `pytest` execution (`backend/tests/`), Alembic migrations against PostgreSQL 16, and live Playwright browser verification against a running FastAPI + PostgreSQL 16 stack remain `BLOCKED` inside this container due to absent Python 3.12, `pytest`, backend Python dependencies, Chromium, and PostgreSQL 16.
-- **A. Required Immediately Before Task 002.9:**
-  - Verify the Task 002.7.1 fix (`backend/tests/test_reports_and_audit.py:519`) and Task 002.8.2 hardening via GitHub Actions CI (`Frontend` + `Backend pytest -v -ra` against Python 3.12 & PostgreSQL 16 -> `130 passed, 0 failed`).
-- **B. Required Next Before Controlled Accounting-Firm Pilot (Task 002.9):**
-  - Retire temporary `VITE_DEMO_MODE` bypass, wire real malware scanning (`ClamAV` async/inline worker) and controlled scan-status transitions (`PENDING -> CLEAN | INFECTED | FAILED`) so uploaded PDFs/images become streamable during pilot review, add upload/stream rate limits, add `S3`/`MinIO` `DocumentStorage` adapter support, configure pilot HTTPS deployment (`COOKIE_SECURE=true`, `CORS_ORIGINS`, `TRUSTED_PROXIES`, persistent storage), and run live Playwright E2E verification against FastAPI + PostgreSQL 16.
-- **C. Required Before Production Deployment:**
-  - Mandatory ClamAV scanning + quarantine alerting, orphan-blob lifecycle cleanup, workspace storage quotas, automated PostgreSQL backups + PITR restore drills, DBA `SELECT`/`INSERT`-only role grants on `review_actions` and `audit_events`, email verification & password-reset flows, data retention/deletion workflows, and structured monitoring/alerting.
+- **GitHub Actions Remote CI Status (Baseline Observed; Batch 1 Pending Re-Run):**
+  - CI #30 (`45695099597`, `main` `15ec27dc80156039f357bf11726a0a75c172394f`): Frontend Node 22 (`PASS`), Backend Python 3.12 + PostgreSQL 16 migrations & `pytest -v -ra` (`130 passed, 0 failed` — `PASS`).
+  - Batch 1 changes on top of `15ec27dc` await remote GitHub Actions Python 3.12 + PostgreSQL 16 execution.
+- **Locally Executed & Passing (Container):** React TypeScript lint (`npm run lint`), 25 frontend unit tests (`npm test`), production bundle (`npm run build`), Python bytecode compilation (`python3 -m compileall -q backend/app backend/alembic backend/tests`), and stdlib TCP socket checks on `ClamAVDocumentScanner` (`python3`).
+- **Locally Blocked:** Live `pytest` execution (`backend/tests/`), Alembic migrations against PostgreSQL 16, and live Playwright browser verification against a running FastAPI + PostgreSQL 16 + `clamd` stack remain `BLOCKED` inside this container due to absent Python 3.12, `pytest`, backend Python dependencies, Chromium, and PostgreSQL 16.
+- **A. Required Immediately Next (CI Verification of Task 002.9 Batch 1):**
+  - Run GitHub Actions CI (`verify-frontend` + `verify-backend` `pytest -v -ra` against Python 3.12 & PostgreSQL 16) on Batch 1 changes before proceeding to Batch 2.
+- **B. Remaining Task 002.9 Scope Before Controlled Accounting-Firm Pilot (Batches 2 & 3):**
+  - **Batch 2:** Add `S3`/`MinIO` `DocumentStorage` adapter support alongside `LocalFilesystemStorage` + orphan-blob lifecycle cleanup.
+  - **Batch 3:** Provide controlled pilot Docker Compose / HTTPS reverse-proxy deployment configuration (`COOKIE_SECURE=true`, `CORS_ORIGINS`, `TRUSTED_PROXIES`, `clamd` container, persistent storage), retire temporary `VITE_DEMO_MODE` bypass, verify DBA `SELECT`/`INSERT`-only role guidance on append-only audit tables, and run live Playwright Chromium E2E verification against FastAPI + PostgreSQL 16 + ClamAV.
+- **C. Required Before General Production Deployment:**
+  - Quarantine alerting, workspace storage quotas, automated PostgreSQL backups + PITR restore drills, email verification & password-reset flows, data retention/deletion workflows, and structured monitoring/alerting.
 - **D. Later Releases (Post-MVP):**
   - Automated OCR/AI field extraction + bounding-box evidence workers, bulk CSV/ERP export adapters (Tally/Zoho/SAP), and multi-office practice analytics.

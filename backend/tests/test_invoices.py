@@ -499,6 +499,7 @@ def pg_settings(pg_test_url: str, tmp_path: Path) -> Settings:
         access_token_expire_minutes=15,
         refresh_token_expire_days=14,
         document_storage_root=str(storage_root),
+        document_scanner_mode="disabled",
     )
 
 

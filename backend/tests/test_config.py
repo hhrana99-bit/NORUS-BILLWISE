@@ -164,3 +164,63 @@ def test_settings_trusted_proxies_validation(
         monkeypatch.setenv("TRUSTED_PROXIES", bad_proxy)
         with pytest.raises(ValidationError):
             Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("env_name", ["staging", "production"])
+@pytest.mark.parametrize("bad_mode", ["disabled", "dev_stub_clean"])
+def test_settings_rejects_non_clamav_scanner_in_staging_and_production(
+    env_name: str, bad_mode: str
+) -> None:
+    with pytest.raises(ValidationError, match="DOCUMENT_SCANNER_MODE"):
+        Settings(
+            _env_file=None,
+            app_env=env_name,  # type: ignore[arg-type]
+            database_url="postgresql+psycopg://postgres:realpass@localhost:5432/norus_billwise",
+            jwt_secret_key=VALID_SECRET,
+            cookie_secure=True,
+            document_scanner_mode=bad_mode,  # type: ignore[arg-type]
+        )
+
+
+def test_settings_validates_clamav_and_document_rate_limit_bounds() -> None:
+    with pytest.raises(ValidationError, match="CLAMAV_PORT"):
+        Settings(
+            _env_file=None,
+            app_env="test",
+            database_url="postgresql+psycopg://postgres:realpass@localhost:5432/norus_billwise_test",
+            jwt_secret_key=VALID_SECRET,
+            cookie_secure=False,
+            clamav_port=70000,
+        )
+
+    with pytest.raises(ValidationError, match="CLAMAV_TIMEOUT_SECONDS"):
+        Settings(
+            _env_file=None,
+            app_env="test",
+            database_url="postgresql+psycopg://postgres:realpass@localhost:5432/norus_billwise_test",
+            jwt_secret_key=VALID_SECRET,
+            cookie_secure=False,
+            clamav_timeout_seconds=0,
+        )
+
+    with pytest.raises(ValidationError, match="CLAMAV_HOST"):
+        Settings(
+            _env_file=None,
+            app_env="test",
+            database_url="postgresql+psycopg://postgres:realpass@localhost:5432/norus_billwise_test",
+            jwt_secret_key=VALID_SECRET,
+            cookie_secure=False,
+            document_scanner_mode="clamav",
+            clamav_host="   ",
+            clamav_socket_path=None,
+        )
+
+    with pytest.raises(ValidationError, match="Rate limit max attempts"):
+        Settings(
+            _env_file=None,
+            app_env="test",
+            database_url="postgresql+psycopg://postgres:realpass@localhost:5432/norus_billwise_test",
+            jwt_secret_key=VALID_SECRET,
+            cookie_secure=False,
+            document_upload_rate_limit_max_requests=0,
+        )

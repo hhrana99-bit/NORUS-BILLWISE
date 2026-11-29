@@ -56,6 +56,7 @@ import type {
   ApiReviewHistory,
   AppRoute,
   AuthenticatedUser,
+  DocumentScanStatus,
   HistoricalMonthStat,
   Invoice,
   LocalUiPreferences,
@@ -310,7 +311,11 @@ interface WorkspaceContextValue {
     file: File;
     supplierName?: string;
     invoiceNumber?: string;
-  }) => Promise<{ documentId: string; invoiceId: string | null }>;
+  }) => Promise<{
+    documentId: string;
+    invoiceId: string | null;
+    scanStatus: DocumentScanStatus;
+  }>;
   createManualInvoice: (payload: InvoiceCreatePayload) => Promise<Invoice>;
   saveInvoiceChanges: (original: Invoice, draft: Invoice) => Promise<Invoice>;
   verifyInvoiceAction: (
@@ -1063,6 +1068,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         return {
           documentId: res.document.id,
           invoiceId: res.invoiceId,
+          scanStatus: res.document.scanStatus,
         };
       } finally {
         setMutationInFlight(false);

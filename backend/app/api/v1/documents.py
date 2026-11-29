@@ -21,6 +21,8 @@ from app.services.document_service import (
     get_clean_document_stream,
     upload_workspace_document,
 )
+from app.services.rate_limit_service import enforce_document_rate_limit
+from app.services.scanner_service import DocumentScanner, build_document_scanner
 from app.services.storage_service import DocumentStorage, LocalFilesystemStorage
 
 router = APIRouter(prefix="/workspaces/{workspaceId}/documents", tags=["Documents"])
@@ -30,6 +32,12 @@ def get_document_storage(
     settings: Settings = Depends(get_app_settings),
 ) -> DocumentStorage:
     return LocalFilesystemStorage(settings.document_storage_root)
+
+
+def get_document_scanner(
+    settings: Settings = Depends(get_app_settings),
+) -> DocumentScanner | None:
+    return build_document_scanner(settings)
 
 
 @router.post(
@@ -49,9 +57,18 @@ def post_document(
     ws_ctx: WorkspaceContext = Depends(
         require_workspace_role("WORKSPACE_ADMIN", "REVIEWER", "UPLOADER")
     ),
+    settings: Settings = Depends(get_app_settings),
     db: Session = Depends(get_db),
     storage: DocumentStorage = Depends(get_document_storage),
+    scanner: DocumentScanner | None = Depends(get_document_scanner),
 ) -> DocumentUploadResponse:
+    enforce_document_rate_limit(
+        request,
+        settings,
+        action="upload",
+        user_id=ws_ctx.principal.user.id,
+        workspace_id=ws_ctx.workspace.id,
+    )
     document, invoice_id = upload_workspace_document(
         db,
         storage=storage,
@@ -60,6 +77,7 @@ def post_document(
         raw_filename=file.filename,
         declared_content_type=file.content_type,
         file_stream=file.file,
+        scanner=scanner,
         supplier_name=supplier_name,
         invoice_number=invoice_number,
         create_draft_invoice=create_draft_invoice,
@@ -76,14 +94,23 @@ def post_document(
     summary="Stream a verified CLEAN document safely to active workspace members",
 )
 def get_document_content(
+    request: Request,
     document_id: uuid.UUID = Path(..., alias="documentId"),
     download: bool = Query(default=False),
     ws_ctx: WorkspaceContext = Depends(
         require_workspace_role("WORKSPACE_ADMIN", "REVIEWER", "UPLOADER", "VIEWER")
     ),
+    settings: Settings = Depends(get_app_settings),
     db: Session = Depends(get_db),
     storage: DocumentStorage = Depends(get_document_storage),
 ) -> StreamingResponse:
+    enforce_document_rate_limit(
+        request,
+        settings,
+        action="stream",
+        user_id=ws_ctx.principal.user.id,
+        workspace_id=ws_ctx.workspace.id,
+    )
     document, stream = get_clean_document_stream(
         db,
         storage=storage,

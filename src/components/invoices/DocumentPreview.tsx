@@ -231,19 +231,39 @@ export function DocumentPreview({
 
       <div className="flex-1 overflow-auto p-3 sm:p-5">
         {hasRemoteDocument && !isCleanRemoteDocument && (
-          <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-950">
-            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <div
+            className={`mb-4 flex items-start gap-2.5 rounded-xl border p-3.5 text-xs ${
+              scanStatus === 'INFECTED' || scanStatus === 'FAILED'
+                ? 'border-rose-200 bg-rose-50 text-rose-950'
+                : 'border-amber-200 bg-amber-50 text-amber-950'
+            }`}
+          >
+            <ShieldAlert
+              className={`mt-0.5 h-4 w-4 shrink-0 ${
+                scanStatus === 'INFECTED' || scanStatus === 'FAILED'
+                  ? 'text-rose-600'
+                  : 'text-amber-600'
+              }`}
+            />
             <div>
               <p className="font-semibold">
                 Source File Preview Unavailable (Scan Status:{' '}
                 {scanStatus ?? 'PENDING'})
               </p>
-              <p className="mt-0.5 text-[11px] leading-relaxed text-amber-900">
+              <p
+                className={`mt-0.5 text-[11px] leading-relaxed ${
+                  scanStatus === 'INFECTED' || scanStatus === 'FAILED'
+                    ? 'text-rose-900'
+                    : 'text-amber-900'
+                }`}
+              >
                 {scanStatus === 'INFECTED'
-                  ? 'This uploaded document failed security scanning and is blocked from streaming.'
-                  : scanStatus === 'SKIPPED_DEV'
-                    ? 'Development scan mode is active without a CLEAN verdict, so inline file streaming is disabled. Review structured ledger values below.'
-                    : 'File streaming is enabled only after security scanning marks the document CLEAN.'}
+                  ? 'This uploaded document failed malware scanning, was purged from storage, and is blocked from access.'
+                  : scanStatus === 'FAILED'
+                    ? 'Security scanning could not verify this uploaded file (FAILED). File streaming remains blocked until a verified CLEAN scan is recorded.'
+                    : scanStatus === 'SKIPPED_DEV'
+                      ? 'Development scan mode is active without a CLEAN verdict, so inline file streaming is disabled. Review structured ledger values below.'
+                      : 'Malware scan is currently PENDING. File streaming will be enabled automatically once security scanning confirms CLEAN status.'}
               </p>
             </div>
           </div>

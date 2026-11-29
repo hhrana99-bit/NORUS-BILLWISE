@@ -237,17 +237,19 @@ test('DocumentPreview suppresses remote document URLs in Demo Mode even when CLE
   assert.equal(demoPreview.remoteDownloadUrl, null);
   assert.equal(contentUrlCalls, 0);
 
-  const pendingPreview = resolveDocumentPreviewUrls({
-    isDemoMode: false,
-    workspaceId: 'ws-live',
-    documentId: 'doc-123',
-    documentScanStatus: 'PENDING',
-    getContentUrl: fakeUrlBuilder,
-  });
-  assert.equal(pendingPreview.hasRemoteDocument, true);
-  assert.equal(pendingPreview.isCleanRemoteDocument, false);
-  assert.equal(pendingPreview.remotePreviewUrl, null);
-  assert.equal(pendingPreview.remoteDownloadUrl, null);
+  for (const blockedStatus of ['PENDING', 'INFECTED', 'FAILED', 'SKIPPED_DEV'] as const) {
+    const blockedPreview = resolveDocumentPreviewUrls({
+      isDemoMode: false,
+      workspaceId: 'ws-live',
+      documentId: 'doc-123',
+      documentScanStatus: blockedStatus,
+      getContentUrl: fakeUrlBuilder,
+    });
+    assert.equal(blockedPreview.hasRemoteDocument, true);
+    assert.equal(blockedPreview.isCleanRemoteDocument, false);
+    assert.equal(blockedPreview.remotePreviewUrl, null);
+    assert.equal(blockedPreview.remoteDownloadUrl, null);
+  }
   assert.equal(contentUrlCalls, 0);
 
   const cleanPreview = resolveDocumentPreviewUrls({
