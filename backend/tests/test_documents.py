@@ -12,7 +12,6 @@ import time
 import uuid
 from collections.abc import Callable, Generator
 from contextlib import ExitStack, contextmanager
-from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -1636,13 +1635,13 @@ def test_clamav_scanner_fails_closed_on_timeout_unreachable_oversized_and_except
 
 
 def test_build_document_scanner_enforces_mode_and_staging_prod_guard(pg_settings: Settings) -> None:
-    disabled_settings = replace(pg_settings, document_scanner_mode="disabled")
+    disabled_settings = pg_settings.model_copy(update={"document_scanner_mode": "disabled"})
     assert build_document_scanner(disabled_settings) is None
 
-    stub_settings = replace(pg_settings, document_scanner_mode="dev_stub_clean")
+    stub_settings = pg_settings.model_copy(update={"document_scanner_mode": "dev_stub_clean"})
     assert isinstance(build_document_scanner(stub_settings), DevStubCleanScanner)
 
-    clam_settings = replace(pg_settings, document_scanner_mode="clamav")
+    clam_settings = pg_settings.model_copy(update={"document_scanner_mode": "clamav"})
     assert isinstance(build_document_scanner(clam_settings), ClamAVDocumentScanner)
 
     prod_stub = SimpleNamespace(
@@ -1670,12 +1669,13 @@ def test_document_upload_synchronous_clamav_clean_infected_failed_and_audit_trai
     with _mock_clamd_tcp_server(
         lambda conn, _data: conn.sendall(b"stream: OK\0")
     ) as (host, port, captured):
-        clean_settings = replace(
-            pg_settings,
-            document_scanner_mode="clamav",
-            clamav_host=host,
-            clamav_port=port,
-            clamav_timeout_seconds=2.0,
+        clean_settings = pg_settings.model_copy(
+            update={
+                "document_scanner_mode": "clamav",
+                "clamav_host": host,
+                "clamav_port": port,
+                "clamav_timeout_seconds": 2.0,
+            }
         )
         client = make_client(custom_settings=clean_settings)
         reg = _register_user(client, prefix="scan_ok", org_name=f"Scan Firm {uid}")
@@ -1703,12 +1703,13 @@ def test_document_upload_synchronous_clamav_clean_infected_failed_and_audit_trai
     with _mock_clamd_tcp_server(
         lambda conn, _data: conn.sendall(b"stream: Eicar-Test-Signature FOUND\0")
     ) as (host, port, _captured):
-        infected_settings = replace(
-            pg_settings,
-            document_scanner_mode="clamav",
-            clamav_host=host,
-            clamav_port=port,
-            clamav_timeout_seconds=2.0,
+        infected_settings = pg_settings.model_copy(
+            update={
+                "document_scanner_mode": "clamav",
+                "clamav_host": host,
+                "clamav_port": port,
+                "clamav_timeout_seconds": 2.0,
+            }
         )
         inf_client = make_client(custom_settings=infected_settings)
         inf_reg = _register_user(inf_client, prefix="scan_inf", org_name=f"Inf Firm {uid}")
@@ -1742,9 +1743,15 @@ def test_document_upload_synchronous_clamav_clean_infected_failed_and_audit_trai
                 .order_by(AuditEvent.created_at.asc(), AuditEvent.id.asc())
             )
         )
-        assert [ev.event_type for ev in inf_events] == ["document.uploaded", "document.scanned"]
-        scan_ev = inf_events[1]
+        assert len(inf_events) == 2
+        events_by_type = {ev.event_type: ev for ev in inf_events}
+        assert set(events_by_type) == {"document.uploaded", "document.scanned"}
+        upload_ev = events_by_type["document.uploaded"]
+        scan_ev = events_by_type["document.scanned"]
+        assert upload_ev.created_at <= scan_ev.created_at
+        assert upload_ev.event_metadata["scanStatus"] == "PENDING"
         assert scan_ev.tone == "warning"
+        assert scan_ev.event_metadata["previousScanStatus"] == "PENDING"
         assert scan_ev.event_metadata["scanStatus"] == "INFECTED"
         assert scan_ev.event_metadata["blobDeleted"] is True
         assert scan_ev.event_metadata["scannerEngine"] == "clamav"
@@ -1765,12 +1772,13 @@ def test_document_upload_synchronous_clamav_clean_infected_failed_and_audit_trai
     dead_port = probe.getsockname()[1]
     probe.close()
 
-    failed_settings = replace(
-        pg_settings,
-        document_scanner_mode="clamav",
-        clamav_host="127.0.0.1",
-        clamav_port=dead_port,
-        clamav_timeout_seconds=1.0,
+    failed_settings = pg_settings.model_copy(
+        update={
+            "document_scanner_mode": "clamav",
+            "clamav_host": "127.0.0.1",
+            "clamav_port": dead_port,
+            "clamav_timeout_seconds": 1.0,
+        }
     )
     fail_client = make_client(custom_settings=failed_settings)
     fail_reg = _register_user(fail_client, prefix="scan_fail", org_name=f"Fail Firm {uid}")
@@ -1786,7 +1794,10 @@ def test_document_upload_synchronous_clamav_clean_infected_failed_and_audit_trai
     fail_doc_id = uuid.UUID(fail_body["document"]["id"])
     assert fail_body["document"]["scanStatus"] == "FAILED"
     assert fail_body["invoiceId"] is None
-    assert str(dead_port) not in fail_resp.text
+    assert f"127.0.0.1:{dead_port}" not in fail_resp.text
+    assert f":{dead_port}" not in fail_resp.text
+    assert "127.0.0.1" not in fail_resp.text
+    assert "ConnectionRefusedError" not in fail_resp.text
 
     blocked_fail = fail_client.get(
         f"/api/v1/workspaces/{fail_ws_id}/documents/{fail_doc_id}/content"
@@ -1795,7 +1806,7 @@ def test_document_upload_synchronous_clamav_clean_infected_failed_and_audit_trai
     assert blocked_fail.json()["error"]["code"] == "DOCUMENT_SCAN_NOT_CLEAN"
 
     # 4. dev_stub_clean works in test env and emits document.scanned audit event
-    stub_settings = replace(pg_settings, document_scanner_mode="dev_stub_clean")
+    stub_settings = pg_settings.model_copy(update={"document_scanner_mode": "dev_stub_clean"})
     stub_client = make_client(custom_settings=stub_settings)
     stub_reg = _register_user(stub_client, prefix="scan_stub", org_name=f"Stub Firm {uid}")
     stub_ws_id = stub_reg["workspace"]["workspaceId"]
@@ -1815,15 +1826,16 @@ def test_document_upload_and_stream_rate_limiting_workspace_and_fail_closed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     uid = uuid.uuid4().hex[:8]
-    rl_settings = replace(
-        pg_settings,
-        document_scanner_mode="dev_stub_clean",
-        rate_limit_enabled=True,
-        document_rate_limit_window_seconds=60,
-        document_upload_workspace_rate_limit_max_requests=2,
-        document_upload_rate_limit_max_requests=3,
-        document_stream_workspace_rate_limit_max_requests=2,
-        document_stream_rate_limit_max_requests=3,
+    rl_settings = pg_settings.model_copy(
+        update={
+            "document_scanner_mode": "dev_stub_clean",
+            "rate_limit_enabled": True,
+            "document_rate_limit_window_seconds": 60,
+            "document_upload_workspace_rate_limit_max_requests": 2,
+            "document_upload_rate_limit_max_requests": 3,
+            "document_stream_workspace_rate_limit_max_requests": 2,
+            "document_stream_rate_limit_max_requests": 3,
+        }
     )
     admin_client = make_client(custom_settings=rl_settings, raise_server_exceptions=False)
     second_user_client = make_client(custom_settings=rl_settings)
