@@ -1,7 +1,7 @@
 # STATUS — Project Progress
 
-**Current Milestone:** Task 002.9 — Batch 1 (Malware Scanning Pipeline + Document Rate Limiting on top of `main` `15ec27dc80156039f357bf11726a0a75c172394f`)
-**Status:** Batch 1 implemented cleanly (pending GitHub Actions Python 3.12 + PostgreSQL 16 `pytest` verification). Task 002.9 remains in progress — Batch 2 (`S3`/`MinIO` + orphan-blob cleanup) and Batch 3 (pilot Docker/HTTPS config, Demo Mode retirement, Playwright full-stack E2E) remain pending.
+**Current Milestone:** Task 002.9 — Batch 1 (Malware Scanning Pipeline + Document Rate Limiting on `main` `c15f4b15da30e414ff5daafeea06c95a97624122`)
+**Status:** Batch 1 and Batch 1.1 (`model_copy` test migration) are committed on `main` (`c15f4b15da30e414ff5daafeea06c95a97624122`), **but GitHub Actions CI #32 (`46298837768`) FAILED at Backend Step 9 (`pytest -v -ra`)**. Task 002.9 remains in progress — CI green for Batch 1 is required before starting Batch 2 (`S3`/`MinIO` + orphan-blob cleanup) and Batch 3 (pilot Docker/HTTPS config, Demo Mode retirement, Playwright full-stack E2E).
 
 ---
 
@@ -10,6 +10,7 @@
 1. **Replaceable Malware Scanner Port & Synchronous ClamAV `zINSTREAM` Adapter (`backend/app/services/scanner_service.py`, `backend/app/core/config.py`, `backend/.env.example`)**
    - Defined `DocumentScanner` protocol, `DocumentScanResult` (`verdict`, `scanner_engine`, `outcome_category`), strict stdlib-socket `ClamAVDocumentScanner` (`zINSTREAM` framing over TCP or Unix domain sockets with wall-clock deadline timeout and bounded response parsing), and `DevStubCleanScanner` (`development`/`test` only).
    - Added `DOCUMENT_SCANNER_MODE` (`clamav` default; `dev_stub_clean` / `disabled` rejected in `staging` and `production`), `CLAMAV_HOST`, `CLAMAV_PORT`, `CLAMAV_SOCKET_PATH`, `CLAMAV_TIMEOUT_SECONDS`, and document rate-limit settings with startup validation and `.env.example` documentation.
+   - **Operational Requirement:** Deployments with `DOCUMENT_SCANNER_MODE="clamav"` (mandatory in `staging`/`production`) require a reachable `clamd` daemon via TCP (`CLAMAV_HOST`/`CLAMAV_PORT`) or Unix socket (`CLAMAV_SOCKET_PATH`); unreachable or timed-out `clamd` connections fail closed to `FAILED` without creating draft invoices or allowing content downloads.
 2. **Fail-Closed Scan Lifecycle & Audit Trail (`backend/app/services/document_service.py`, `backend/app/api/v1/documents.py`)**
    - Integrated synchronous `PENDING -> CLEAN | INFECTED | FAILED` transitions in `upload_workspace_document` via `get_document_scanner`.
    - On `INFECTED`: deletes the uploaded binary immediately while preserving the `Document` row (`scan_status='INFECTED'`), omits draft invoice creation, emits `document.uploaded` + `document.scanned` (`blobDeleted: true`, no virus signature/path/host leakage), and blocks `/content` (`403 DOCUMENT_INFECTED`).
@@ -20,6 +21,7 @@
 4. **Minimal Frontend Compatibility & Unit/Integration Tests (`src/components/invoices/DocumentPreview.tsx`, `src/components/invoices/UploadInvoiceModal.tsx`, `src/state/WorkspaceContext.tsx`, `backend/tests/test_documents.py`, `backend/tests/test_config.py`)**
    - Updated `DocumentPreview.tsx` and `UploadInvoiceModal.tsx` to surface distinct `PENDING`, `INFECTED`, `FAILED`, and `SKIPPED_DEV` states cleanly without altering existing UI flows.
    - Added config validation tests, `ClamAVDocumentScanner` mock-socket wire/timeout/malformed-response unit tests, full PostgreSQL upload scan & audit tests, and upload/stream rate-limit integration tests.
+   - **Batch 1.1 (`c15f4b15da30e414ff5daafeea06c95a97624122`):** Migrated `backend/tests/test_documents.py` from `dataclasses.replace(...)` on Pydantic v2 `Settings` to `.model_copy(update={...})`, hardened audit event assertions by event type, and sharpened host/port/exception leakage checks.
 
 ---
 
@@ -82,13 +84,16 @@
 
 ## Implemented vs. Deferred & MVP-Readiness Boundary
 
-- **GitHub Actions Remote CI Status (Baseline Observed; Batch 1 Pending Re-Run):**
-  - CI #30 (`45695099597`, `main` `15ec27dc80156039f357bf11726a0a75c172394f`): Frontend Node 22 (`PASS`), Backend Python 3.12 + PostgreSQL 16 migrations & `pytest -v -ra` (`130 passed, 0 failed` — `PASS`).
-  - Batch 1 changes on top of `15ec27dc` await remote GitHub Actions Python 3.12 + PostgreSQL 16 execution.
+- **GitHub Actions Remote CI Status:**
+  - **CI #30 (`45695099597`, `main` `15ec27dc80156039f357bf11726a0a75c172394f`):** Frontend Node 22 (`PASS`), Backend Python 3.12 + PostgreSQL 16 migrations & `pytest -v -ra` (`130 passed, 0 failed` — `PASS`).
+  - **CI #31 (`46297195060`, `main` `084e93391394ed4277789c4173405b917b9c9051`):** Frontend (`PASS`), Backend PG16 `alembic upgrade head` (`PASS`), Backend Step 9 `pytest -v -ra` (`FAIL` — `dataclasses.replace` on Pydantic v2 `Settings`).
+  - **CI #32 (`46298837768`, `main` `c15f4b15da30e414ff5daafeea06c95a97624122`):** Frontend Node 22 (`job=141458856773`, `PASS`); Backend (`job=141458857060`) compilation, `NoDecode`/`Settings` initialization, and PG16 `alembic upgrade head` (`PASS`), **but Step 9 `pytest -v -ra` `FAIL` (exit code 1 in 36s; raw log download returns `HTTP 403` without GitHub auth)**.
 - **Locally Executed & Passing (Container):** React TypeScript lint (`npm run lint`), 25 frontend unit tests (`npm test`), production bundle (`npm run build`), Python bytecode compilation (`python3 -m compileall -q backend/app backend/alembic backend/tests`), and stdlib TCP socket checks on `ClamAVDocumentScanner` (`python3`).
-- **Locally Blocked:** Live `pytest` execution (`backend/tests/`), Alembic migrations against PostgreSQL 16, and live Playwright browser verification against a running FastAPI + PostgreSQL 16 + `clamd` stack remain `BLOCKED` inside this container due to absent Python 3.12, `pytest`, backend Python dependencies, Chromium, and PostgreSQL 16.
-- **A. Required Immediately Next (CI Verification of Task 002.9 Batch 1):**
-  - Run GitHub Actions CI (`verify-frontend` + `verify-backend` `pytest -v -ra` against Python 3.12 & PostgreSQL 16) on Batch 1 changes before proceeding to Batch 2.
+- **Locally Blocked:** Live `pytest` execution (`backend/tests/`), Alembic migrations against PostgreSQL 16, and live Playwright browser verification against a running FastAPI + PostgreSQL 16 + `clamd` stack remain `BLOCKED` inside this container due to absent Python 3.12, `pip`, `pytest`, backend Python dependencies, Chromium, `clamd`, and PostgreSQL 16.
+- **Known Batch 1 Operational Limitations:**
+  - Scanning runs synchronously during HTTP upload using `LocalFilesystemStorage` (suitable for initial controlled-pilot throughput up to 15 MB per file, subject to `CLAMAV_TIMEOUT_SECONDS`); deployments with `DOCUMENT_SCANNER_MODE=clamav` require a live `clamd` daemon; S3/MinIO object storage and orphan-blob cleanup await Batch 2.
+- **A. Required Immediately Next (Diagnose & Fix CI #32 Backend Failure):**
+  - Retrieve authenticated CI #32 (`46298837768`, job `141458857060`) Step 9 `pytest -v -ra` failure output (or reproduce in Python 3.12 + PostgreSQL 16), repair any confirmed defect, and confirm GitHub Actions CI passes end-to-end before proceeding to Batch 2.
 - **B. Remaining Task 002.9 Scope Before Controlled Accounting-Firm Pilot (Batches 2 & 3):**
   - **Batch 2:** Add `S3`/`MinIO` `DocumentStorage` adapter support alongside `LocalFilesystemStorage` + orphan-blob lifecycle cleanup.
   - **Batch 3:** Provide controlled pilot Docker Compose / HTTPS reverse-proxy deployment configuration (`COOKIE_SECURE=true`, `CORS_ORIGINS`, `TRUSTED_PROXIES`, `clamd` container, persistent storage), retire temporary `VITE_DEMO_MODE` bypass, verify DBA `SELECT`/`INSERT`-only role guidance on append-only audit tables, and run live Playwright Chromium E2E verification against FastAPI + PostgreSQL 16 + ClamAV.

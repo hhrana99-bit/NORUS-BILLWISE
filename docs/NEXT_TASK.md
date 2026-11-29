@@ -1,12 +1,14 @@
 # NEXT_TASK — Exact Next Recommended Development Task
 
-## Baseline & Checkpoint (`15ec27dc80156039f357bf11726a0a75c172394f` + Task 002.9 Batch 1)
+## Baseline & Checkpoint (`c15f4b15da30e414ff5daafeea06c95a97624122` — Task 002.9 Batch 1 + Batch 1.1 on `main`)
 
-Remote `main` (`15ec27dc80156039f357bf11726a0a75c172394f`) passed GitHub Actions CI #30 (`45695099597`: Frontend Node 22 + Backend Python 3.12 / PostgreSQL 16 `130 passed, 0 failed`).
+- **CI #30 (`45695099597` on `15ec27dc80156039f357bf11726a0a75c172394f`):** `PASS` (Frontend Node 22 + Backend Python 3.12 / PostgreSQL 16 `130 passed, 0 failed`).
+- **CI #31 (`46297195060` on `084e93391394ed4277789c4173405b917b9c9051`):** `FAIL` (Frontend `PASS`, Backend `alembic upgrade head` `PASS`, Step 9 `pytest -v -ra` `FAIL` due to `dataclasses.replace` on Pydantic v2 `Settings`).
+- **CI #32 (`46298837768` on `c15f4b15da30e414ff5daafeea06c95a97624122`):** `FAIL` — `verify-frontend` (`job=141458856773`) `PASS`; `verify-backend` (`job=141458857060`) passed Python compilation, `Settings`/`NoDecode` initialization, and PG16 `alembic upgrade head`, **but Step 9 (`pytest -v -ra`) exited 1 in 36s**. Raw job logs require authenticated GitHub access (`HTTP 403` anonymously).
 
-**Task 002.9 Batch 1 Implemented (Awaiting CI Verification):**
+**Task 002.9 Batch 1 Implemented (Blocked Pending CI #32 `pytest` Failure Diagnosis & Repair):**
 - Synchronous `DocumentScanner` protocol + `ClamAVDocumentScanner` (`zINSTREAM` TCP/Unix sockets, bounded timeouts, fail-closed `PENDING -> CLEAN | INFECTED | FAILED` transitions), `INFECTED` binary deletion preserving `Document` + `document.scanned` audit trail, strict staging/production `clamav` mode enforcement, PostgreSQL upload/content-stream rate limits (`429 RATE_LIMITED` + `Retry-After`), and minimal frontend `DocumentPreview`/`UploadInvoiceModal` status compatibility.
-- **Immediate Verification Prerequisite:** Run GitHub Actions CI (`verify-frontend` + `verify-backend` `pytest -v -ra` against Python 3.12 & PostgreSQL 16) on a feature branch to confirm all existing and new Batch 1 tests pass.
+- **Immediate Blocker Before Batch 2:** Inspect authenticated CI #32 (`46298837768`, job `141458857060`) Step 9 `pytest -v -ra` failure output (or reproduce under Python 3.12 + PostgreSQL 16), repair any confirmed defect, and verify `verify-frontend` + `verify-backend` pass cleanly in GitHub Actions.
 
 ---
 
