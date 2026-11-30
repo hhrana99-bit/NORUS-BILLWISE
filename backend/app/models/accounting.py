@@ -154,6 +154,106 @@ class Document(Base):
     )
 
 
+class DocumentDeletionJob(Base):
+    """Durable database outbox tracking pending/failed document object deletions for safe retry."""
+
+    __tablename__ = "document_deletion_outbox"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('PENDING', 'PROCESSING', 'SUCCEEDED', 'FAILED')",
+            name="status_valid",
+        ),
+        CheckConstraint(
+            "reason IN ('INFECTED_QUARANTINE_PURGE', 'UPLOAD_ROLLBACK_CLEANUP', 'ORPHAN_CLEANUP', 'DOCUMENT_DELETE')",
+            name="reason_valid",
+        ),
+        CheckConstraint(
+            "attempts >= 0 AND max_attempts >= 1",
+            name="attempts_bounds",
+        ),
+        Index(
+            "ix_doc_del_outbox_status_next",
+            "status",
+            "next_attempt_at",
+        ),
+        Index(
+            "ix_doc_del_outbox_ws_status",
+            "workspace_id",
+            "status",
+            "created_at",
+        ),
+        Index(
+            "uq_doc_del_outbox_active_key",
+            "storage_key",
+            unique=True,
+            postgresql_where=text("status IN ('PENDING', 'PROCESSING')"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    document_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("documents.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    reason: Mapped[str] = mapped_column(String(40), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, server_default=text("'PENDING'"), default="PENDING"
+    )
+    attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0"), default=0
+    )
+    max_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("5"), default=5
+    )
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        default=utc_now,
+    )
+    locked_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    locked_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    last_error_category: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_error_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        default=utc_now,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        default=utc_now,
+        onupdate=utc_now,
+    )
+
+    workspace: Mapped[Workspace] = relationship()
+    document: Mapped[Document | None] = relationship()
+
+
 class Invoice(Base):
     __tablename__ = "invoices"
     __table_args__ = (

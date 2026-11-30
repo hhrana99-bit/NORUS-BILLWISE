@@ -3,6 +3,7 @@
 from app.db.base import Base
 from app.models.accounting import (
     Document,
+    DocumentDeletionJob,
     Invoice,
     InvoiceFieldVerification,
     InvoiceLineItem,
@@ -26,6 +27,7 @@ __all__ = [
     "AuthRateLimitBucket",
     "Base",
     "Document",
+    "DocumentDeletionJob",
     "Invoice",
     "InvoiceFieldVerification",
     "InvoiceLineItem",

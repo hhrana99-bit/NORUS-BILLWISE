@@ -224,3 +224,109 @@ def test_settings_validates_clamav_and_document_rate_limit_bounds() -> None:
             cookie_secure=False,
             document_upload_rate_limit_max_requests=0,
         )
+
+
+def test_settings_validates_s3_storage_and_lifecycle_bounds() -> None:
+    s3_settings = Settings(
+        _env_file=None,
+        app_env="production",
+        database_url="postgresql+psycopg://postgres:realpass@localhost:5432/norus_billwise",
+        jwt_secret_key=VALID_SECRET,
+        cookie_secure=True,
+        document_scanner_mode="clamav",
+        document_storage_backend="s3",
+        s3_bucket="norus-billwise-prod-docs",
+        s3_region="ap-south-1",
+        s3_endpoint_url="https://s3.ap-south-1.amazonaws.com",
+        s3_key_prefix="/tenant-docs/",
+        s3_server_side_encryption="AES256",
+    )
+    assert s3_settings.s3_key_prefix == "tenant-docs"
+    assert s3_settings.redacted_storage_target() == "s3://norus-billwise-prod-docs/tenant-docs"
+    assert s3_settings.orphan_reconciliation_mode == "dry_run"
+
+    # S3 requires bucket
+    with pytest.raises(ValidationError, match="S3_BUCKET"):
+        Settings(
+            _env_file=None,
+            app_env="test",
+            database_url="postgresql+psycopg://postgres:realpass@localhost:5432/norus_billwise_test",
+            jwt_secret_key=VALID_SECRET,
+            document_storage_backend="s3",
+            s3_bucket="   ",
+        )
+
+    # Half-configured credentials rejected
+    with pytest.raises(ValidationError, match="S3_ACCESS_KEY_ID"):
+        Settings(
+            _env_file=None,
+            app_env="test",
+            database_url="postgresql+psycopg://postgres:realpass@localhost:5432/norus_billwise_test",
+            jwt_secret_key=VALID_SECRET,
+            document_storage_backend="s3",
+            s3_bucket="docs-bucket",
+            s3_access_key_id="AKIA_ONLY_ONE",
+            s3_secret_access_key=None,
+        )
+
+    # Placeholder credentials rejected in staging/production
+    with pytest.raises(ValidationError, match="placeholder"):
+        Settings(
+            _env_file=None,
+            app_env="production",
+            database_url="postgresql+psycopg://postgres:realpass@localhost:5432/norus_billwise",
+            jwt_secret_key=VALID_SECRET,
+            cookie_secure=True,
+            document_scanner_mode="clamav",
+            document_storage_backend="s3",
+            s3_bucket="docs-bucket",
+            s3_access_key_id="minioadmin",
+            s3_secret_access_key="CHANGE_ME_SECRET",
+        )
+
+    # Invalid endpoint URL or embedded credentials rejected
+    with pytest.raises(ValidationError, match="S3_ENDPOINT_URL"):
+        Settings(
+            _env_file=None,
+            app_env="test",
+            database_url="postgresql+psycopg://postgres:realpass@localhost:5432/norus_billwise_test",
+            jwt_secret_key=VALID_SECRET,
+            s3_endpoint_url="https://user:pass@minio.internal:9000",
+        )
+
+    # aws:kms requires S3_KMS_KEY_ID
+    with pytest.raises(ValidationError, match="S3_KMS_KEY_ID"):
+        Settings(
+            _env_file=None,
+            app_env="test",
+            database_url="postgresql+psycopg://postgres:realpass@localhost:5432/norus_billwise_test",
+            jwt_secret_key=VALID_SECRET,
+            document_storage_backend="s3",
+            s3_bucket="docs-bucket",
+            s3_server_side_encryption="aws:kms",
+            s3_kms_key_id=None,
+        )
+
+    # Production requires orphan min age >= 60 seconds
+    with pytest.raises(ValidationError, match="ORPHAN_RECONCILIATION_MIN_AGE_SECONDS"):
+        Settings(
+            _env_file=None,
+            app_env="production",
+            database_url="postgresql+psycopg://postgres:realpass@localhost:5432/norus_billwise",
+            jwt_secret_key=VALID_SECRET,
+            cookie_secure=True,
+            document_scanner_mode="clamav",
+            orphan_reconciliation_min_age_seconds=10,
+        )
+
+    # Deletion backoff bounds
+    with pytest.raises(ValidationError, match="DOCUMENT_DELETION_MAX_BACKOFF_SECONDS"):
+        Settings(
+            _env_file=None,
+            app_env="test",
+            database_url="postgresql+psycopg://postgres:realpass@localhost:5432/norus_billwise_test",
+            jwt_secret_key=VALID_SECRET,
+            document_deletion_base_backoff_seconds=120,
+            document_deletion_max_backoff_seconds=60,
+        )
+

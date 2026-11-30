@@ -7,12 +7,16 @@ from typing import BinaryIO
 
 from fastapi import status
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.errors import AppError
 from app.models.accounting import Document, Invoice
 from app.models.tenancy import User, Workspace, WorkspaceSettings, utc_now
 from app.services.audit_service import record_audit_event
+from app.services.deletion_outbox_service import (
+    classify_deletion_error,
+    enqueue_deletion_job,
+)
 from app.services.reconciliation_service import normalize_invoice_number
 from app.services.scanner_service import DocumentScanner, DocumentScanResult
 from app.services.storage_service import (
@@ -94,6 +98,7 @@ def upload_workspace_document(
     supplier_name: str | None = None,
     invoice_number: str | None = None,
     create_draft_invoice: bool = True,
+    deletion_max_attempts: int = 5,
     ip_address: str | None = None,
 ) -> tuple[Document, uuid.UUID | None]:
     """Validate, stream, optionally scan synchronously, persist Document (+ optional draft Invoice), and emit audit."""
@@ -148,6 +153,7 @@ def upload_workspace_document(
 
         scan_result: DocumentScanResult | None = None
         blob_deleted = False
+        deletion_queued = False
         if scanner is not None:
             scan_result = _run_scanner_safely(
                 scanner=scanner,
@@ -157,8 +163,26 @@ def upload_workspace_document(
             document.scan_status = scan_result.verdict
             db.flush()
             if scan_result.verdict == "INFECTED":
-                storage.delete(stored.storage_key)
-                blob_deleted = True
+                try:
+                    storage.delete(stored.storage_key)
+                    blob_deleted = True
+                except Exception as del_exc:
+                    logger.warning(
+                        "Immediate infected document deletion failed; enqueueing durable outbox job: type=%s",
+                        type(del_exc).__name__,
+                    )
+                    enqueue_deletion_job(
+                        db,
+                        organization_id=workspace.organization_id,
+                        workspace_id=workspace.id,
+                        document_id=document.id,
+                        storage_key=stored.storage_key,
+                        reason="INFECTED_QUARANTINE_PURGE",
+                        max_attempts=deletion_max_attempts,
+                        initial_error_category=classify_deletion_error(del_exc),
+                    )
+                    blob_deleted = False
+                    deletion_queued = True
 
         draft_invoice_id: uuid.UUID | None = None
         if create_draft_invoice and document.scan_status not in {"INFECTED", "FAILED"}:
@@ -228,12 +252,26 @@ def upload_workspace_document(
                 scan_tone = "warning"
                 scan_summary = (
                     f"Malware scan flagged '{document.original_filename}': INFECTED (binary deleted)."
+                    if blob_deleted
+                    else f"Malware scan flagged '{document.original_filename}': INFECTED (queued for deletion)."
                 )
             else:
                 scan_tone = "warning"
                 scan_summary = (
                     f"Malware scan could not verify '{document.original_filename}': FAILED (content blocked)."
                 )
+
+            scan_metadata: dict[str, object] = {
+                "documentId": str(document.id),
+                "previousScanStatus": "PENDING",
+                "scanStatus": scan_result.verdict,
+                "scannerEngine": scan_result.scanner_engine,
+                "outcomeCategory": scan_result.outcome_category,
+                "blobDeleted": blob_deleted,
+                "invoiceId": str(draft_invoice_id) if draft_invoice_id else None,
+            }
+            if deletion_queued:
+                scan_metadata["deletionQueued"] = True
 
             record_audit_event(
                 db,
@@ -245,15 +283,7 @@ def upload_workspace_document(
                 entity_id=document.id,
                 summary=scan_summary,
                 tone=scan_tone,
-                metadata={
-                    "documentId": str(document.id),
-                    "previousScanStatus": "PENDING",
-                    "scanStatus": scan_result.verdict,
-                    "scannerEngine": scan_result.scanner_engine,
-                    "outcomeCategory": scan_result.outcome_category,
-                    "blobDeleted": blob_deleted,
-                    "invoiceId": str(draft_invoice_id) if draft_invoice_id else None,
-                },
+                metadata=scan_metadata,
                 ip_address=ip_address,
             )
 
@@ -267,6 +297,32 @@ def upload_workspace_document(
                 "Failed to clean up document blob after DB rollback: type=%s",
                 type(cleanup_exc).__name__,
             )
+            try:
+                bind = db.get_bind()
+                if bind is not None:
+                    fallback_factory = sessionmaker(
+                        bind=bind,
+                        autocommit=False,
+                        autoflush=False,
+                        expire_on_commit=False,
+                    )
+                    with fallback_factory() as fallback_db:
+                        enqueue_deletion_job(
+                            fallback_db,
+                            organization_id=workspace.organization_id,
+                            workspace_id=workspace.id,
+                            document_id=None,
+                            storage_key=stored.storage_key,
+                            reason="UPLOAD_ROLLBACK_CLEANUP",
+                            max_attempts=deletion_max_attempts,
+                            initial_error_category=classify_deletion_error(cleanup_exc),
+                        )
+                        fallback_db.commit()
+            except Exception as enqueue_exc:
+                logger.warning(
+                    "Failed to enqueue rollback deletion job: type=%s",
+                    type(enqueue_exc).__name__,
+                )
         raise
 
     db.refresh(document)

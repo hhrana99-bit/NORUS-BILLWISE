@@ -64,7 +64,31 @@ class Settings(BaseSettings):
             "X-Forwarded-For. Empty disables forwarded-header trust."
         ),
     )
+    document_storage_backend: Literal["local", "s3"] = "local"
     document_storage_root: str = "./var/documents"
+    s3_bucket: str | None = None
+    s3_region: str = "ap-south-1"
+    s3_endpoint_url: str | None = None
+    s3_key_prefix: str = ""
+    s3_access_key_id: SecretStr | None = None
+    s3_secret_access_key: SecretStr | None = None
+    s3_use_path_style: bool = False
+    s3_server_side_encryption: Literal["AES256", "aws:kms", "none"] = "AES256"
+    s3_kms_key_id: str | None = None
+    s3_connect_timeout_seconds: float = 5.0
+    s3_read_timeout_seconds: float = 30.0
+    s3_max_attempts: int = 3
+
+    document_deletion_max_attempts: int = 5
+    document_deletion_base_backoff_seconds: int = 30
+    document_deletion_max_backoff_seconds: int = 3600
+    document_deletion_lease_seconds: int = 300
+    document_deletion_batch_size: int = 50
+
+    orphan_reconciliation_mode: Literal["dry_run", "cleanup"] = "dry_run"
+    orphan_reconciliation_min_age_seconds: int = 3600
+    orphan_reconciliation_batch_size: int = 500
+
     document_scanner_mode: Literal["clamav", "dev_stub_clean", "disabled"] = "clamav"
     clamav_host: str = "127.0.0.1"
     clamav_port: int = 3310
@@ -115,6 +139,112 @@ class Settings(BaseSettings):
         if not self.document_storage_root.strip():
             raise ValueError("DOCUMENT_STORAGE_ROOT cannot be blank.")
         self.document_storage_root = self.document_storage_root.strip()
+
+        if self.s3_bucket is not None:
+            if "\x00" in self.s3_bucket:
+                raise ValueError("S3_BUCKET contains invalid NUL characters.")
+            self.s3_bucket = self.s3_bucket.strip() or None
+        if "\x00" in self.s3_region:
+            raise ValueError("S3_REGION contains invalid NUL characters.")
+        self.s3_region = self.s3_region.strip()
+
+        if self.s3_endpoint_url is not None:
+            if "\x00" in self.s3_endpoint_url:
+                raise ValueError("S3_ENDPOINT_URL contains invalid NUL characters.")
+            cleaned_endpoint = self.s3_endpoint_url.strip()
+            self.s3_endpoint_url = cleaned_endpoint or None
+            if self.s3_endpoint_url is not None:
+                parsed_endpoint = urlparse(self.s3_endpoint_url)
+                if (
+                    parsed_endpoint.scheme.lower() not in {"http", "https"}
+                    or not parsed_endpoint.hostname
+                    or parsed_endpoint.username is not None
+                    or parsed_endpoint.password is not None
+                ):
+                    raise ValueError(
+                        "S3_ENDPOINT_URL must be a valid http:// or https:// URL without embedded credentials."
+                    )
+
+        if "\x00" in self.s3_key_prefix or "\\" in self.s3_key_prefix:
+            raise ValueError("S3_KEY_PREFIX contains invalid path characters.")
+        cleaned_prefix = self.s3_key_prefix.strip().strip("/")
+        if cleaned_prefix:
+            segments = cleaned_prefix.split("/")
+            if any(seg in {"", ".", ".."} for seg in segments):
+                raise ValueError("S3_KEY_PREFIX cannot contain empty, '.', or '..' segments.")
+        self.s3_key_prefix = cleaned_prefix
+
+        if self.s3_kms_key_id is not None:
+            if "\x00" in self.s3_kms_key_id:
+                raise ValueError("S3_KMS_KEY_ID contains invalid NUL characters.")
+            self.s3_kms_key_id = self.s3_kms_key_id.strip() or None
+
+        access_val = (
+            self.s3_access_key_id.get_secret_value().strip()
+            if self.s3_access_key_id is not None
+            else ""
+        )
+        secret_val = (
+            self.s3_secret_access_key.get_secret_value().strip()
+            if self.s3_secret_access_key is not None
+            else ""
+        )
+        if bool(access_val) != bool(secret_val):
+            raise ValueError(
+                "S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY must either both be provided or both be omitted (for IAM role auth)."
+            )
+        if not access_val:
+            self.s3_access_key_id = None
+            self.s3_secret_access_key = None
+
+        if self.s3_connect_timeout_seconds <= 0 or self.s3_connect_timeout_seconds > 60:
+            raise ValueError("S3_CONNECT_TIMEOUT_SECONDS must be > 0 and <= 60.")
+        if self.s3_read_timeout_seconds <= 0 or self.s3_read_timeout_seconds > 300:
+            raise ValueError("S3_READ_TIMEOUT_SECONDS must be > 0 and <= 300.")
+        if not (1 <= self.s3_max_attempts <= 10):
+            raise ValueError("S3_MAX_ATTEMPTS must be between 1 and 10.")
+
+        if self.document_storage_backend == "s3":
+            if not self.s3_bucket:
+                raise ValueError(
+                    "S3_BUCKET is required when DOCUMENT_STORAGE_BACKEND is 's3'."
+                )
+            if "/" in self.s3_bucket or "\\" in self.s3_bucket or ".." in self.s3_bucket or any(ch.isspace() for ch in self.s3_bucket):
+                raise ValueError("S3_BUCKET contains invalid bucket name characters.")
+            if not self.s3_region:
+                raise ValueError(
+                    "S3_REGION is required when DOCUMENT_STORAGE_BACKEND is 's3'."
+                )
+            if self.s3_server_side_encryption == "aws:kms" and not self.s3_kms_key_id:
+                raise ValueError(
+                    "S3_KMS_KEY_ID is required when S3_SERVER_SIDE_ENCRYPTION is 'aws:kms'."
+                )
+
+        if not (1 <= self.document_deletion_max_attempts <= 50):
+            raise ValueError("DOCUMENT_DELETION_MAX_ATTEMPTS must be between 1 and 50.")
+        if not (1 <= self.document_deletion_base_backoff_seconds <= 3600):
+            raise ValueError(
+                "DOCUMENT_DELETION_BASE_BACKOFF_SECONDS must be between 1 and 3600."
+            )
+        if (
+            self.document_deletion_max_backoff_seconds < self.document_deletion_base_backoff_seconds
+            or self.document_deletion_max_backoff_seconds > 86400
+        ):
+            raise ValueError(
+                "DOCUMENT_DELETION_MAX_BACKOFF_SECONDS must be >= DOCUMENT_DELETION_BASE_BACKOFF_SECONDS and <= 86400."
+            )
+        if not (10 <= self.document_deletion_lease_seconds <= 3600):
+            raise ValueError("DOCUMENT_DELETION_LEASE_SECONDS must be between 10 and 3600.")
+        if not (1 <= self.document_deletion_batch_size <= 500):
+            raise ValueError("DOCUMENT_DELETION_BATCH_SIZE must be between 1 and 500.")
+        if self.orphan_reconciliation_min_age_seconds < 1 or self.orphan_reconciliation_min_age_seconds > 31536000:
+            raise ValueError(
+                "ORPHAN_RECONCILIATION_MIN_AGE_SECONDS must be between 1 and 31536000."
+            )
+        if not (1 <= self.orphan_reconciliation_batch_size <= 5000):
+            raise ValueError(
+                "ORPHAN_RECONCILIATION_BATCH_SIZE must be between 1 and 5000."
+            )
 
         if "\x00" in self.clamav_host:
             raise ValueError("CLAMAV_HOST contains invalid NUL characters.")
@@ -203,9 +333,17 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "DOCUMENT_SCANNER_MODE must be 'clamav' in staging and production environments."
                 )
+            if self.orphan_reconciliation_min_age_seconds < 60:
+                raise ValueError(
+                    "ORPHAN_RECONCILIATION_MIN_AGE_SECONDS must be at least 60 in staging and production environments."
+                )
             if "CHANGE_ME" in secret_value.upper():
                 raise ValueError(
                     "JWT_SECRET_KEY cannot use a placeholder value in staging or production."
+                )
+            if "CHANGE_ME" in access_val.upper() or "CHANGE_ME" in secret_val.upper():
+                raise ValueError(
+                    "S3 credentials cannot use placeholder values in staging or production."
                 )
             parsed = urlparse(db_url)
             if parsed.password and "CHANGE_ME" in parsed.password.upper():
@@ -222,6 +360,13 @@ class Settings(BaseSettings):
         port = f":{parsed.port}" if parsed.port else ""
         db_name = parsed.path.lstrip("/") or "unknown-db"
         return f"{parsed.scheme}://{host}{port}/{db_name}"
+
+    def redacted_storage_target(self) -> str:
+        """Return active storage backend target without exposing secrets or local paths."""
+        if self.document_storage_backend == "s3":
+            prefix = f"/{self.s3_key_prefix}" if self.s3_key_prefix else ""
+            return f"s3://{self.s3_bucket or 'unconfigured'}{prefix}"
+        return "local"
 
 
 @lru_cache(maxsize=1)

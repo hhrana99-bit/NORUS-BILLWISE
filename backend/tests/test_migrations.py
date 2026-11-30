@@ -29,6 +29,7 @@ EXPECTED_TABLES = {
     "auth_rate_limit_buckets",
     "suppliers",
     "documents",
+    "document_deletion_outbox",
     "invoices",
     "invoice_line_items",
     "invoice_field_verifications",
@@ -743,7 +744,7 @@ def test_alembic_0003_downgrade_to_0002_migrates_failed_documents_safely(
             tx = conn.begin()
             try:
                 rev_head = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-                assert rev_head == "0003_doc_failed_scan_status"
+                assert rev_head == "0004_doc_deletion_outbox"
 
                 persisted_after_reupgrade = conn.execute(
                     text("SELECT scan_status, original_filename FROM documents WHERE id = CAST(:id AS uuid)"),
@@ -894,7 +895,7 @@ def test_alembic_revision_ids_fit_alembic_version_and_linear_chain() -> None:
     }
     assert referenced_parents.issubset(revisions.keys())
     heads = [rev for rev in revisions if rev not in referenced_parents]
-    assert heads == ["0003_doc_failed_scan_status"]
+    assert heads == ["0004_doc_deletion_outbox"]
 
 
 # ---------------------------------------------------------------------------

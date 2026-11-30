@@ -1,30 +1,28 @@
 # NEXT_TASK — Exact Next Recommended Development Task
 
-## Baseline & Checkpoint (`e690dc29f7ab614b8688527545aa061559c0307a` + `test_migrations.py` Follow-Up Fix)
+## Baseline & Checkpoint (`5b552bcaa87724cdbd0544cc39ff523ae84cd727` + Task 002.9 Batch 2)
 
-- **CI #30 (`45695099597` on `15ec27dc80156039f357bf11726a0a75c172394f`):** `PASS` (Frontend Node 22 + Backend Python 3.12 / PostgreSQL 16 `130 passed, 0 failed`).
-- **CI #31 (`46297195060` on `084e93391394ed4277789c4173405b917b9c9051`):** `FAIL` (Frontend `PASS`, Backend `alembic upgrade head` `PASS`, Step 9 `pytest -v -ra` `FAIL` due to `dataclasses.replace` on Pydantic v2 `Settings`).
-- **CI #32 (`46298837768` on `c15f4b15da30e414ff5daafeea06c95a97624122`):** `FAIL` (`verify-frontend` `PASS`; `verify-backend` `146 passed, 1 failed` — `tests/test_migrations.py::test_alembic_upgrade_and_downgrade_on_postgresql` failed on `0003` `downgrade()` `IntegrityError` when `scan_status='FAILED'` rows already existed in `documents`).
-- **CI #34 (`46357696572` on `e690dc29f7ab614b8688527545aa061559c0307a`):** `FAIL` (`verify-frontend` `PASS`; `verify-backend` `alembic upgrade head` `PASS`, Step 9 `pytest -v -ra` `FAIL`). Inspection identified `conn.begin()` after `conn.execute(...)` SQLAlchemy 2.0 autobegin in `test_alembic_0003_downgrade_to_0002_migrates_failed_documents_safely`, now fixed in `backend/tests/test_migrations.py`.
+- **CI #35 (`46359287912` on `5b552bcaa87724cdbd0544cc39ff523ae84cd727`):** `PASS` (`verify-frontend` Node 22 + `verify-backend` Python 3.12 / PostgreSQL 16 green).
+- **Task 002.9 Batch 2 (Workspace Changes Ready for CI):** Added `S3DocumentStorage` alongside `LocalFilesystemStorage`, Alembic migration `0004_doc_deletion_outbox`, durable `document_deletion_outbox` worker processing (`FOR UPDATE SKIP LOCKED`), safe orphan reconciliation (`dry_run` default + explicit `cleanup`), `python -m app.maintenance` CLI, and comprehensive tests in `backend/tests/test_storage_lifecycle.py`.
 
-**Immediate Verification Prerequisite:** Publish the `backend/tests/test_migrations.py` and doc updates on a branch (`fix/billwise-migration-0003-downgrade`) and verify GitHub Actions CI (`verify-frontend` + `verify-backend` `pytest -v -ra` on Python 3.12 + PostgreSQL 16) passes before starting Batch 2.
+**Immediate Verification Prerequisite:** Publish the Batch 2 changes on a branch and verify GitHub Actions CI (`verify-frontend` + `verify-backend` `pytest -v -ra` on Python 3.12 + PostgreSQL 16) passes before starting Batch 3.
 
 ---
 
-## Immediate Next Implementation Batch: NORUS BILLWISE TASK 002.9 — BATCH 2 (Production Object Storage & Orphan Cleanup)
+## Immediate Next Implementation Batch: NORUS BILLWISE TASK 002.9 — BATCH 3 (Controlled Pilot Deployment, Demo Mode Retirement & Live E2E)
 
 ### Objective
-Enable durable, multi-instance object storage for pilot and production deployments alongside safe orphan-blob cleanup without breaking `LocalFilesystemStorage` for local development/tests.
+Finalize controlled accounting-firm pilot readiness with reproducible container deployment, hardened production configuration, Demo Mode retirement, and live full-stack Playwright E2E verification.
 
 ### Deliverables (Remaining Task 002.9 Scope)
 
-1. **Batch 2 — Production Object Storage (`S3` / `MinIO` Adapter) & Orphan Blob Cleanup**
-   - Implement an `S3DocumentStorage` adapter alongside `LocalFilesystemStorage` behind the existing `DocumentStorage` interface (supporting SSE encryption options and bounded chunk streaming).
-   - Implement safe orphan-blob cleanup mechanics for failed/abandoned uploads while strictly preserving `Document` metadata and audit trails.
-2. **Batch 3 — Controlled Pilot Deployment Config, Demo Mode Retirement & Live Full-Stack E2E**
-   - Provide pilot Docker Compose + HTTPS reverse-proxy deployment configuration (`COOKIE_SECURE=true`, `CORS_ORIGINS`, `TRUSTED_PROXIES`, `clamd`, persistent PostgreSQL/storage volumes) and `SELECT`/`INSERT`-only DBA role guidance on `review_actions` and `audit_events`.
-   - Retire temporary `VITE_DEMO_MODE` login bypass before pilot customer access.
-   - Run live Playwright Chromium E2E verification against FastAPI + PostgreSQL 16 + `clamd` across all 6 UI routes.
+1. **Pilot Docker Compose & Reverse-Proxy Deployment Hardening**
+   - Provide reproducible Docker Compose / reverse-proxy deployment templates (`COOKIE_SECURE=true`, explicit `CORS_ORIGINS`, `TRUSTED_PROXIES`, `clamd`, PostgreSQL 16, S3/MinIO or persistent volume, and scheduled/worker execution of `python -m app.maintenance process-deletions` + `reconcile-storage`).
+   - Document and verify DBA `SELECT`/`INSERT`-only role guidance on append-only `review_actions` and `audit_events` tables.
+2. **Retire Temporary Demo Mode Login Bypass**
+   - Remove or lock down `VITE_DEMO_MODE` prior to live pilot customer onboarding.
+3. **Live Full-Stack Playwright Chromium E2E Verification**
+   - Execute full-stack Playwright Chromium checks against running FastAPI + PostgreSQL 16 + `clamd` + configured object storage across all 6 frontend routes.
 
 ---
 

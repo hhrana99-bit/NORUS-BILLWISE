@@ -17,6 +17,7 @@ EXPECTED_TABLES = {
     "auth_rate_limit_buckets",
     "suppliers",
     "documents",
+    "document_deletion_outbox",
     "invoices",
     "invoice_line_items",
     "invoice_field_verifications",
@@ -27,7 +28,7 @@ EXPECTED_TABLES = {
 
 
 def test_all_tables_registered_on_metadata() -> None:
-    assert len(EXPECTED_TABLES) == 17
+    assert len(EXPECTED_TABLES) == 18
     assert set(Base.metadata.tables.keys()) == EXPECTED_TABLES
 
 

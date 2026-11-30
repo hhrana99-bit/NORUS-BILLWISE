@@ -15,7 +15,18 @@ from app.core.deps import (
     require_workspace_role,
 )
 from app.db.session import get_db
-from app.schemas.documents import DocumentDto, DocumentUploadResponse
+from app.schemas.documents import (
+    DeletionOutboxStatusResponse,
+    DeletionOutboxSummaryDto,
+    DocumentDeletionJobDto,
+    DocumentDto,
+    DocumentUploadResponse,
+)
+from app.services.deletion_outbox_service import (
+    DeletionStatus,
+    get_deletion_outbox_summary,
+    list_deletion_jobs,
+)
 from app.services.document_service import (
     build_content_disposition,
     get_clean_document_stream,
@@ -23,7 +34,7 @@ from app.services.document_service import (
 )
 from app.services.rate_limit_service import enforce_document_rate_limit
 from app.services.scanner_service import DocumentScanner, build_document_scanner
-from app.services.storage_service import DocumentStorage, LocalFilesystemStorage
+from app.services.storage_service import DocumentStorage, build_document_storage
 
 router = APIRouter(prefix="/workspaces/{workspaceId}/documents", tags=["Documents"])
 
@@ -31,7 +42,7 @@ router = APIRouter(prefix="/workspaces/{workspaceId}/documents", tags=["Document
 def get_document_storage(
     settings: Settings = Depends(get_app_settings),
 ) -> DocumentStorage:
-    return LocalFilesystemStorage(settings.document_storage_root)
+    return build_document_storage(settings)
 
 
 def get_document_scanner(
@@ -81,11 +92,43 @@ def post_document(
         supplier_name=supplier_name,
         invoice_number=invoice_number,
         create_draft_invoice=create_draft_invoice,
+        deletion_max_attempts=settings.document_deletion_max_attempts,
         ip_address=get_client_ip(request),
     )
     return DocumentUploadResponse(
         document=DocumentDto.model_validate(document),
         invoice_id=invoice_id,
+    )
+
+
+@router.get(
+    "/deletion-outbox",
+    response_model=DeletionOutboxStatusResponse,
+    response_model_by_alias=True,
+    summary="Inspect workspace document deletion outbox status without exposing storage keys (WORKSPACE_ADMIN)",
+)
+def get_document_deletion_outbox_status(
+    status_filter: DeletionStatus | None = Query(default=None, alias="status"),
+    limit: int = Query(default=50, ge=1, le=200),
+    ws_ctx: WorkspaceContext = Depends(require_workspace_role("WORKSPACE_ADMIN")),
+    db: Session = Depends(get_db),
+) -> DeletionOutboxStatusResponse:
+    summary = get_deletion_outbox_summary(db, workspace_id=ws_ctx.workspace.id)
+    jobs = list_deletion_jobs(
+        db,
+        workspace_id=ws_ctx.workspace.id,
+        status_filter=status_filter,
+        limit=limit,
+    )
+    return DeletionOutboxStatusResponse(
+        summary=DeletionOutboxSummaryDto(
+            pending=summary.pending,
+            processing=summary.processing,
+            succeeded=summary.succeeded,
+            failed=summary.failed,
+            overdue_pending=summary.overdue_pending,
+        ),
+        items=[DocumentDeletionJobDto.model_validate(job) for job in jobs],
     )
 
 

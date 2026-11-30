@@ -1,7 +1,24 @@
 # STATUS — Project Progress
 
-**Current Milestone:** Task 002.9.1 — Fix PostgreSQL Migration `0003` Downgrade Regression (on top of `main` `e690dc29f7ab614b8688527545aa061559c0307a`)
-**Status:** Task 002.9.1 migration fix (`e690dc29`) landed on `main`, and CI #34 (`46357696572`) failed at Step 9 `pytest -v -ra`. Code inspection of `test_alembic_0003_downgrade_to_0002_migrates_failed_documents_safely` identified a SQLAlchemy 2.0 `InvalidRequestError` (`conn.begin()` called after `conn.execute(...)` autobegin), which is now fixed in `backend/tests/test_migrations.py` and awaits GitHub Actions verification. Task 002.9 Batch 2 (`S3`/`MinIO` + orphan-blob cleanup) and Batch 3 remain blocked pending CI green.
+**Current Milestone:** Task 002.9 — Batch 2: Production Document Storage & Lifecycle Reliability (on top of verified `main` `5b552bcaa87724cdbd0544cc39ff523ae84cd727`)
+**Status:** Baseline `5b552bca` passed GitHub Actions **CI #35 (`46359287912`)** green across both `verify-frontend` (Node 22) and `verify-backend` (Python 3.12 + PostgreSQL 16). Task 002.9 Batch 2 (`S3DocumentStorage` + `LocalFilesystemStorage` parity, durable `document_deletion_outbox` + migration `0004`, safe orphan reconciliation + `app.maintenance` CLI, and mocked S3 / PG16 lifecycle test suites) is implemented in the local workspace and awaits GitHub publish + CI verification. Batch 3 (pilot Docker Compose / HTTPS hardening, `VITE_DEMO_MODE` retirement, DBA audit-table permissions, and live Playwright E2E) remains next.
+
+---
+
+## Completed Work in Task 002.9 — Batch 2 (Document Storage Abstraction, Deletion Outbox & Orphan Reconciliation)
+
+1. **Pluggable Private Document Storage Abstraction (`backend/app/services/storage_service.py`, `backend/app/core/config.py`, `backend/app/api/v1/documents.py`, `backend/.env.example`)**
+   - Extended `DocumentStorage` (`save_stream`, `open_stream`, `delete -> bool`, `exists`, `head_object`, `list_objects`) with `build_document_storage(settings)` wiring both `LocalFilesystemStorage` and new `S3DocumentStorage` (`boto3==1.35.99`).
+   - Enforced private object storage (no public ACLs or presigned URLs), optional `AES256` or `aws:kms` server-side encryption, `SpooledTemporaryFile` bounded-RAM (`<= 64 KB` chunks) streaming + SHA-256 verification, magic-byte pre-validation before object writes, traversal/prefix isolation, explicit `StorageUnavailableError` (`503 STORAGE_UNAVAILABLE`) on I/O failures instead of silent error swallowing, and strict startup config validation.
+   - **Operational Requirement:** Setting `DOCUMENT_STORAGE_BACKEND=s3` requires a private S3/MinIO bucket (`S3_BUCKET`, `S3_REGION`, optional `S3_ENDPOINT_URL`/`S3_USE_PATH_STYLE`, and either paired `S3_ACCESS_KEY_ID`/`S3_SECRET_ACCESS_KEY` or IAM role credentials).
+2. **Durable Database Deletion Outbox (`backend/app/models/accounting.py`, `backend/alembic/versions/0004_doc_deletion_outbox.py`, `backend/app/services/deletion_outbox_service.py`, `backend/app/services/document_service.py`, `backend/app/schemas/documents.py`)**
+   - Added `document_deletion_outbox` (`0004_doc_deletion_outbox`, atomic partial unique index on active keys) and integrated outbox enqueueing into `upload_workspace_document` whenever immediate `INFECTED` purge or DB-rollback cleanup fails.
+   - Implemented PostgreSQL `SELECT ... FOR UPDATE SKIP LOCKED` lease claiming (`process_deletion_batch`), bounded exponential retry backoff, dead-letter `FAILED` terminal tracking (never marking failed deletes `SUCCEEDED`), sanitized `WORKSPACE_ADMIN`-only `GET /api/v1/workspaces/{workspaceId}/documents/deletion-outbox` (omitting `storageKey`), and redacted logging.
+3. **Safe Storage Orphan Reconciliation & Maintenance CLI (`backend/app/services/reconciliation_storage_service.py`, `backend/app/maintenance.py`)**
+   - Implemented `reconcile_document_storage` defaulting strictly to `dry_run` (requiring explicit `cleanup` opt-in), skipping `.upload_*.part` temp files, enforcing configurable `min_age_seconds` grace periods, protecting `PENDING` scans and active/failed outbox jobs, supporting tenant/workspace prefix boundaries, reporting Category B missing objects (excluding purged `INFECTED` rows) without auto-deleting DB records, and aborting fail-closed (`ReconciliationAbortedError`) if DB or storage checks fail.
+   - Added `python -m app.maintenance` (`process-deletions`, `reconcile-storage`, `deletion-status`) producing sanitized JSON summaries without raw `storageKey`s or credentials.
+4. **Migration Parity & Automated Lifecycle Tests (`backend/tests/{test_config,test_models,test_migrations,test_storage_lifecycle}.py`)**
+   - Updated model/migration assertions for 18 tables and head `0004_doc_deletion_outbox`, expanded `test_config.py`, and added offline + PostgreSQL 16 integration tests covering mocked `S3DocumentStorage`, `LocalFilesystemStorage` error propagation, deletion outbox retries/dead-lettering, concurrent worker locking + lease reclaim, orphan reconciliation protections + DB-error abort, and maintenance CLI output.
 
 ---
 
