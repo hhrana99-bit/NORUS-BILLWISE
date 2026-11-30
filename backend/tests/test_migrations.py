@@ -661,47 +661,47 @@ def test_alembic_0003_downgrade_to_0002_migrates_failed_documents_safely(
 
         # 4. Verify 0002 schema, safe conversion FAILED -> PENDING, preserved metadata & audit trail, and legacy CHECK enforcement
         with engine.connect() as conn:
-            rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert rev == "0002_invites_and_rate_limits"
-
-            failed_row = conn.execute(
-                text(
-                    "SELECT workspace_id, uploaded_by_user_id, original_filename, storage_key, "
-                    "mime_type, byte_size, sha256_checksum, page_count, scan_status "
-                    "FROM documents WHERE id = CAST(:id AS uuid)"
-                ),
-                {"id": failed_doc_id},
-            ).mappings().one()
-            assert str(failed_row["workspace_id"]) == ws_id
-            assert str(failed_row["uploaded_by_user_id"]) == user_id
-            assert failed_row["original_filename"] == "scanner-timeout-invoice.pdf"
-            assert failed_row["storage_key"] == failed_storage_key
-            assert failed_row["mime_type"] == "application/pdf"
-            assert failed_row["byte_size"] == 2048
-            assert failed_row["sha256_checksum"] == failed_sha256
-            assert failed_row["page_count"] == 2
-            assert failed_row["scan_status"] == "PENDING"
-
-            clean_status = conn.execute(
-                text("SELECT scan_status FROM documents WHERE id = CAST(:id AS uuid)"),
-                {"id": clean_doc_id},
-            ).scalar_one()
-            assert clean_status == "CLEAN"
-
-            remaining_failed_count = conn.execute(
-                text("SELECT count(*) FROM documents WHERE scan_status = 'FAILED'")
-            ).scalar_one()
-            assert remaining_failed_count == 0
-
-            preserved_audit = conn.execute(
-                text("SELECT event_type FROM audit_events WHERE id = CAST(:id AS uuid)"),
-                {"id": audit_id},
-            ).scalar_one()
-            assert preserved_audit == "document.scanned"
-
-            # Legacy 0002 CHECK constraint must reject 'FAILED'
             tx = conn.begin()
             try:
+                rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+                assert rev == "0002_invites_and_rate_limits"
+
+                failed_row = conn.execute(
+                    text(
+                        "SELECT workspace_id, uploaded_by_user_id, original_filename, storage_key, "
+                        "mime_type, byte_size, sha256_checksum, page_count, scan_status "
+                        "FROM documents WHERE id = CAST(:id AS uuid)"
+                    ),
+                    {"id": failed_doc_id},
+                ).mappings().one()
+                assert str(failed_row["workspace_id"]) == ws_id
+                assert str(failed_row["uploaded_by_user_id"]) == user_id
+                assert failed_row["original_filename"] == "scanner-timeout-invoice.pdf"
+                assert failed_row["storage_key"] == failed_storage_key
+                assert failed_row["mime_type"] == "application/pdf"
+                assert failed_row["byte_size"] == 2048
+                assert failed_row["sha256_checksum"] == failed_sha256
+                assert failed_row["page_count"] == 2
+                assert failed_row["scan_status"] == "PENDING"
+
+                clean_status = conn.execute(
+                    text("SELECT scan_status FROM documents WHERE id = CAST(:id AS uuid)"),
+                    {"id": clean_doc_id},
+                ).scalar_one()
+                assert clean_status == "CLEAN"
+
+                remaining_failed_count = conn.execute(
+                    text("SELECT count(*) FROM documents WHERE scan_status = 'FAILED'")
+                ).scalar_one()
+                assert remaining_failed_count == 0
+
+                preserved_audit = conn.execute(
+                    text("SELECT event_type FROM audit_events WHERE id = CAST(:id AS uuid)"),
+                    {"id": audit_id},
+                ).scalar_one()
+                assert preserved_audit == "document.scanned"
+
+                # Legacy 0002 CHECK constraint must reject 'FAILED'
                 with pytest.raises(IntegrityError) as legacy_exc:
                     with conn.begin_nested():
                         new_bad_id = str(uuid.uuid4())
@@ -740,18 +740,18 @@ def test_alembic_0003_downgrade_to_0002_migrates_failed_documents_safely(
         command.upgrade(alembic_cfg, "head")
 
         with engine.connect() as conn:
-            rev_head = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert rev_head == "0003_doc_failed_scan_status"
-
-            persisted_after_reupgrade = conn.execute(
-                text("SELECT scan_status, original_filename FROM documents WHERE id = CAST(:id AS uuid)"),
-                {"id": failed_doc_id},
-            ).mappings().one()
-            assert persisted_after_reupgrade["scan_status"] == "PENDING"
-            assert persisted_after_reupgrade["original_filename"] == "scanner-timeout-invoice.pdf"
-
             tx = conn.begin()
             try:
+                rev_head = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+                assert rev_head == "0003_doc_failed_scan_status"
+
+                persisted_after_reupgrade = conn.execute(
+                    text("SELECT scan_status, original_filename FROM documents WHERE id = CAST(:id AS uuid)"),
+                    {"id": failed_doc_id},
+                ).mappings().one()
+                assert persisted_after_reupgrade["scan_status"] == "PENDING"
+                assert persisted_after_reupgrade["original_filename"] == "scanner-timeout-invoice.pdf"
+
                 with conn.begin_nested():
                     reupgraded_failed_id = str(uuid.uuid4())
                     conn.execute(

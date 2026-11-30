@@ -1,14 +1,13 @@
 # NEXT_TASK — Exact Next Recommended Development Task
 
-## Baseline & Checkpoint (`c15f4b15da30e414ff5daafeea06c95a97624122` + Task 002.9.1 Workspace Fix)
+## Baseline & Checkpoint (`e690dc29f7ab614b8688527545aa061559c0307a` + `test_migrations.py` Follow-Up Fix)
 
 - **CI #30 (`45695099597` on `15ec27dc80156039f357bf11726a0a75c172394f`):** `PASS` (Frontend Node 22 + Backend Python 3.12 / PostgreSQL 16 `130 passed, 0 failed`).
 - **CI #31 (`46297195060` on `084e93391394ed4277789c4173405b917b9c9051`):** `FAIL` (Frontend `PASS`, Backend `alembic upgrade head` `PASS`, Step 9 `pytest -v -ra` `FAIL` due to `dataclasses.replace` on Pydantic v2 `Settings`).
 - **CI #32 (`46298837768` on `c15f4b15da30e414ff5daafeea06c95a97624122`):** `FAIL` (`verify-frontend` `PASS`; `verify-backend` `146 passed, 1 failed` — `tests/test_migrations.py::test_alembic_upgrade_and_downgrade_on_postgresql` failed on `0003` `downgrade()` `IntegrityError` when `scan_status='FAILED'` rows already existed in `documents`).
+- **CI #34 (`46357696572` on `e690dc29f7ab614b8688527545aa061559c0307a`):** `FAIL` (`verify-frontend` `PASS`; `verify-backend` `alembic upgrade head` `PASS`, Step 9 `pytest -v -ra` `FAIL`). Inspection identified `conn.begin()` after `conn.execute(...)` SQLAlchemy 2.0 autobegin in `test_alembic_0003_downgrade_to_0002_migrates_failed_documents_safely`, now fixed in `backend/tests/test_migrations.py`.
 
-**Task 002.9.1 Implemented Locally (Awaiting Remote CI / PostgreSQL 16 Verification):**
-- Fixed `backend/alembic/versions/0003_document_failed_scan_status.py` `downgrade()` to map `FAILED -> PENDING` before restoring the legacy `0002` CHECK constraint (keeping document access fail-closed while preserving metadata and audit history) and added PostgreSQL data-migration + offline fail-closed stream regression tests in `backend/tests/test_migrations.py` and `backend/tests/test_documents.py`.
-- **Immediate Verification Prerequisite:** Commit/push Task 002.9.1 to a branch/PR and run GitHub Actions CI (`verify-frontend` + `verify-backend` `pytest -v -ra` on Python 3.12 + PostgreSQL 16) to confirm all backend tests pass before starting Batch 2.
+**Immediate Verification Prerequisite:** Publish the `backend/tests/test_migrations.py` and doc updates on a branch (`fix/billwise-migration-0003-downgrade`) and verify GitHub Actions CI (`verify-frontend` + `verify-backend` `pytest -v -ra` on Python 3.12 + PostgreSQL 16) passes before starting Batch 2.
 
 ---
 
