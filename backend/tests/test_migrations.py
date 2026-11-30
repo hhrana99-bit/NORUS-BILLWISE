@@ -502,6 +502,287 @@ def test_alembic_upgrade_and_downgrade_on_postgresql(
         engine.dispose()
 
 
+def test_alembic_0003_downgrade_to_0002_migrates_failed_documents_safely(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify downgrading 0003 -> 0002 safely maps persisted FAILED rows to fail-closed PENDING."""
+    db_url = _resolve_validated_postgres_test_url()
+    require_pg = os.environ.get("NORUS_REQUIRE_POSTGRES_TESTS", "").strip() == "1"
+
+    engine = create_engine(db_url, pool_pre_ping=True)
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except SQLAlchemyError as exc:
+        engine.dispose()
+        error_type = type(exc).__name__
+        if require_pg:
+            pytest.fail(
+                f"PostgreSQL migration test failed: database unreachable ({error_type}) "
+                "while NORUS_REQUIRE_POSTGRES_TESTS=1.",
+                pytrace=False,
+            )
+        pytest.skip(f"PostgreSQL instance unavailable for migration test ({error_type}).")
+
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql+psycopg://wrong:wrong@127.0.0.1:59999/should_not_be_used",
+    )
+
+    backend_dir = Path(__file__).resolve().parents[1]
+    alembic_cfg = Config(str(backend_dir / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    alembic_cfg.set_main_option("sqlalchemy.url", db_url)
+
+    org_id = str(uuid.uuid4())
+    ws_id = str(uuid.uuid4())
+    user_id = str(uuid.uuid4())
+    failed_doc_id = str(uuid.uuid4())
+    clean_doc_id = str(uuid.uuid4())
+    audit_id = str(uuid.uuid4())
+    failed_storage_key = f"orgs/{org_id}/workspaces/{ws_id}/{failed_doc_id}.pdf"
+    clean_storage_key = f"orgs/{org_id}/workspaces/{ws_id}/{clean_doc_id}.pdf"
+    failed_sha256 = "f" * 64
+    clean_sha256 = "c" * 64
+
+    try:
+        # 1. Clean database -> upgrade to head
+        command.downgrade(alembic_cfg, "base")
+        command.upgrade(alembic_cfg, "head")
+
+        # 2. Persist real document rows (FAILED + CLEAN) and audit history at head
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO organizations (id, name, slug, firm_type, primary_contact_email) "
+                    "VALUES (CAST(:id AS uuid), :name, :slug, :firm_type, :email)"
+                ),
+                {
+                    "id": org_id,
+                    "name": "Downgrade Migration Firm",
+                    "slug": f"downgrade-firm-{org_id[:8]}",
+                    "firm_type": "CA Practice",
+                    "email": "downgrade-firm@example.invalid",
+                },
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO workspaces (id, organization_id, name, workspace_code) "
+                    "VALUES (CAST(:id AS uuid), CAST(:org_id AS uuid), :name, :code)"
+                ),
+                {
+                    "id": ws_id,
+                    "org_id": org_id,
+                    "name": "Downgrade Workspace",
+                    "code": f"DG-{ws_id[:8]}",
+                },
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO users (id, email, full_name, password_hash) "
+                    "VALUES (CAST(:id AS uuid), :email, :full_name, :password_hash)"
+                ),
+                {
+                    "id": user_id,
+                    "email": f"uploader-{user_id[:8]}@example.invalid",
+                    "full_name": "Downgrade Uploader",
+                    "password_hash": "test-only-non-login-placeholder-hash",
+                },
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO documents ("
+                    "id, workspace_id, uploaded_by_user_id, original_filename, "
+                    "storage_key, mime_type, byte_size, sha256_checksum, page_count, scan_status"
+                    ") VALUES ("
+                    "CAST(:id AS uuid), CAST(:ws_id AS uuid), CAST(:user_id AS uuid), "
+                    ":fname, :skey, 'application/pdf', 2048, :sha, 2, 'FAILED'"
+                    ")"
+                ),
+                {
+                    "id": failed_doc_id,
+                    "ws_id": ws_id,
+                    "user_id": user_id,
+                    "fname": "scanner-timeout-invoice.pdf",
+                    "skey": failed_storage_key,
+                    "sha": failed_sha256,
+                },
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO documents ("
+                    "id, workspace_id, uploaded_by_user_id, original_filename, "
+                    "storage_key, mime_type, byte_size, sha256_checksum, page_count, scan_status"
+                    ") VALUES ("
+                    "CAST(:id AS uuid), CAST(:ws_id AS uuid), CAST(:user_id AS uuid), "
+                    ":fname, :skey, 'application/pdf', 1024, :sha, 1, 'CLEAN'"
+                    ")"
+                ),
+                {
+                    "id": clean_doc_id,
+                    "ws_id": ws_id,
+                    "user_id": user_id,
+                    "fname": "verified-clean-invoice.pdf",
+                    "skey": clean_storage_key,
+                    "sha": clean_sha256,
+                },
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO audit_events ("
+                    "id, organization_id, workspace_id, actor_user_id, actor_display_name, "
+                    "event_type, entity_type, entity_id, summary, tone"
+                    ") VALUES ("
+                    "CAST(:id AS uuid), CAST(:org_id AS uuid), CAST(:ws_id AS uuid), "
+                    "CAST(:user_id AS uuid), :actor_name, 'document.scanned', 'document', "
+                    "CAST(:doc_id AS uuid), :summary, 'warning'"
+                    ")"
+                ),
+                {
+                    "id": audit_id,
+                    "org_id": org_id,
+                    "ws_id": ws_id,
+                    "user_id": user_id,
+                    "actor_name": "Downgrade Uploader",
+                    "doc_id": failed_doc_id,
+                    "summary": "Malware scan could not verify 'scanner-timeout-invoice.pdf': FAILED.",
+                },
+            )
+
+        with engine.connect() as conn:
+            status_at_head = conn.execute(
+                text("SELECT scan_status FROM documents WHERE id = CAST(:id AS uuid)"),
+                {"id": failed_doc_id},
+            ).scalar_one()
+            assert status_at_head == "FAILED"
+
+        # 3. Downgrade 0003 -> 0002 with live FAILED data present
+        command.downgrade(alembic_cfg, "0002_invites_and_rate_limits")
+
+        # 4. Verify 0002 schema, safe conversion FAILED -> PENDING, preserved metadata & audit trail, and legacy CHECK enforcement
+        with engine.connect() as conn:
+            rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+            assert rev == "0002_invites_and_rate_limits"
+
+            failed_row = conn.execute(
+                text(
+                    "SELECT workspace_id, uploaded_by_user_id, original_filename, storage_key, "
+                    "mime_type, byte_size, sha256_checksum, page_count, scan_status "
+                    "FROM documents WHERE id = CAST(:id AS uuid)"
+                ),
+                {"id": failed_doc_id},
+            ).mappings().one()
+            assert str(failed_row["workspace_id"]) == ws_id
+            assert str(failed_row["uploaded_by_user_id"]) == user_id
+            assert failed_row["original_filename"] == "scanner-timeout-invoice.pdf"
+            assert failed_row["storage_key"] == failed_storage_key
+            assert failed_row["mime_type"] == "application/pdf"
+            assert failed_row["byte_size"] == 2048
+            assert failed_row["sha256_checksum"] == failed_sha256
+            assert failed_row["page_count"] == 2
+            assert failed_row["scan_status"] == "PENDING"
+
+            clean_status = conn.execute(
+                text("SELECT scan_status FROM documents WHERE id = CAST(:id AS uuid)"),
+                {"id": clean_doc_id},
+            ).scalar_one()
+            assert clean_status == "CLEAN"
+
+            remaining_failed_count = conn.execute(
+                text("SELECT count(*) FROM documents WHERE scan_status = 'FAILED'")
+            ).scalar_one()
+            assert remaining_failed_count == 0
+
+            preserved_audit = conn.execute(
+                text("SELECT event_type FROM audit_events WHERE id = CAST(:id AS uuid)"),
+                {"id": audit_id},
+            ).scalar_one()
+            assert preserved_audit == "document.scanned"
+
+            # Legacy 0002 CHECK constraint must reject 'FAILED'
+            tx = conn.begin()
+            try:
+                with pytest.raises(IntegrityError) as legacy_exc:
+                    with conn.begin_nested():
+                        new_bad_id = str(uuid.uuid4())
+                        conn.execute(
+                            text(
+                                "INSERT INTO documents ("
+                                "id, workspace_id, uploaded_by_user_id, original_filename, "
+                                "storage_key, mime_type, byte_size, sha256_checksum, scan_status"
+                                ") VALUES ("
+                                "CAST(:id AS uuid), CAST(:ws_id AS uuid), CAST(:user_id AS uuid), "
+                                ":fname, :skey, 'application/pdf', 512, :sha, 'FAILED'"
+                                ")"
+                            ),
+                            {
+                                "id": new_bad_id,
+                                "ws_id": ws_id,
+                                "user_id": user_id,
+                                "fname": "rejected-at-0002.pdf",
+                                "skey": f"orgs/{org_id}/workspaces/{ws_id}/{new_bad_id}.pdf",
+                                "sha": "0" * 64,
+                            },
+                        )
+                diag_name = getattr(
+                    getattr(legacy_exc.value.orig, "diag", None),
+                    "constraint_name",
+                    None,
+                )
+                assert (
+                    diag_name == "ck_documents_document_scan_status_valid"
+                    or "ck_documents_document_scan_status_valid" in str(legacy_exc.value)
+                )
+            finally:
+                tx.rollback()
+
+        # 5. Upgrade back to head and verify data & 0003 constraint acceptance
+        command.upgrade(alembic_cfg, "head")
+
+        with engine.connect() as conn:
+            rev_head = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+            assert rev_head == "0003_doc_failed_scan_status"
+
+            persisted_after_reupgrade = conn.execute(
+                text("SELECT scan_status, original_filename FROM documents WHERE id = CAST(:id AS uuid)"),
+                {"id": failed_doc_id},
+            ).mappings().one()
+            assert persisted_after_reupgrade["scan_status"] == "PENDING"
+            assert persisted_after_reupgrade["original_filename"] == "scanner-timeout-invoice.pdf"
+
+            tx = conn.begin()
+            try:
+                with conn.begin_nested():
+                    reupgraded_failed_id = str(uuid.uuid4())
+                    conn.execute(
+                        text(
+                            "INSERT INTO documents ("
+                            "id, workspace_id, uploaded_by_user_id, original_filename, "
+                            "storage_key, mime_type, byte_size, sha256_checksum, scan_status"
+                            ") VALUES ("
+                            "CAST(:id AS uuid), CAST(:ws_id AS uuid), CAST(:user_id AS uuid), "
+                            ":fname, :skey, 'application/pdf', 512, :sha, 'FAILED'"
+                            ")"
+                        ),
+                        {
+                            "id": reupgraded_failed_id,
+                            "ws_id": ws_id,
+                            "user_id": user_id,
+                            "fname": "accepted-again-at-0003.pdf",
+                            "skey": f"orgs/{org_id}/workspaces/{ws_id}/{reupgraded_failed_id}.pdf",
+                            "sha": "e" * 64,
+                        },
+                    )
+            finally:
+                tx.rollback()
+    finally:
+        try:
+            command.downgrade(alembic_cfg, "base")
+            command.upgrade(alembic_cfg, "head")
+        finally:
+            engine.dispose()
+
+
 def test_migrations_use_op_f_for_check_constraints_matching_models() -> None:
     versions_dir = Path(__file__).resolve().parents[1] / "alembic" / "versions"
     migration_files = sorted(versions_dir.glob("*.py"))

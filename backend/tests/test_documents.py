@@ -637,6 +637,40 @@ def test_asgi_upload_size_limit_middleware_pre_multipart_and_chunked_streaming()
     asyncio.run(_run())
 
 
+def test_get_clean_document_stream_fails_closed_for_non_clean_statuses() -> None:
+    """Confirm PENDING/SKIPPED_DEV/FAILED/INFECTED documents never stream content."""
+    ws_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+
+    def _forbid_open_stream(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("storage.open_stream must not be called for non-CLEAN documents.")
+
+    storage = SimpleNamespace(open_stream=_forbid_open_stream)
+
+    for blocked_status, expected_code, expected_http in (
+        ("PENDING", "DOCUMENT_SCAN_NOT_CLEAN", 409),
+        ("SKIPPED_DEV", "DOCUMENT_SCAN_NOT_CLEAN", 409),
+        ("FAILED", "DOCUMENT_SCAN_NOT_CLEAN", 409),
+        ("INFECTED", "DOCUMENT_INFECTED", 403),
+    ):
+        fake_doc = SimpleNamespace(
+            id=doc_id,
+            workspace_id=ws_id,
+            storage_key="orgs/o/workspaces/w/doc.pdf",
+            scan_status=blocked_status,
+        )
+        fake_db = SimpleNamespace(scalar=lambda _stmt, doc=fake_doc: doc)
+        with pytest.raises(AppError) as exc_info:
+            get_clean_document_stream(
+                fake_db,  # type: ignore[arg-type]
+                storage=storage,  # type: ignore[arg-type]
+                workspace_id=ws_id,
+                document_id=doc_id,
+            )
+        assert exc_info.value.status_code == expected_http
+        assert exc_info.value.code == expected_code
+
+
 # ---------------------------------------------------------------------------
 # PostgreSQL 16 integration fixtures
 # ---------------------------------------------------------------------------

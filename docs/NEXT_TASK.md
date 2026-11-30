@@ -1,14 +1,14 @@
 # NEXT_TASK — Exact Next Recommended Development Task
 
-## Baseline & Checkpoint (`c15f4b15da30e414ff5daafeea06c95a97624122` — Task 002.9 Batch 1 + Batch 1.1 on `main`)
+## Baseline & Checkpoint (`c15f4b15da30e414ff5daafeea06c95a97624122` + Task 002.9.1 Workspace Fix)
 
 - **CI #30 (`45695099597` on `15ec27dc80156039f357bf11726a0a75c172394f`):** `PASS` (Frontend Node 22 + Backend Python 3.12 / PostgreSQL 16 `130 passed, 0 failed`).
 - **CI #31 (`46297195060` on `084e93391394ed4277789c4173405b917b9c9051`):** `FAIL` (Frontend `PASS`, Backend `alembic upgrade head` `PASS`, Step 9 `pytest -v -ra` `FAIL` due to `dataclasses.replace` on Pydantic v2 `Settings`).
-- **CI #32 (`46298837768` on `c15f4b15da30e414ff5daafeea06c95a97624122`):** `FAIL` — `verify-frontend` (`job=141458856773`) `PASS`; `verify-backend` (`job=141458857060`) passed Python compilation, `Settings`/`NoDecode` initialization, and PG16 `alembic upgrade head`, **but Step 9 (`pytest -v -ra`) exited 1 in 36s**. Raw job logs require authenticated GitHub access (`HTTP 403` anonymously).
+- **CI #32 (`46298837768` on `c15f4b15da30e414ff5daafeea06c95a97624122`):** `FAIL` (`verify-frontend` `PASS`; `verify-backend` `146 passed, 1 failed` — `tests/test_migrations.py::test_alembic_upgrade_and_downgrade_on_postgresql` failed on `0003` `downgrade()` `IntegrityError` when `scan_status='FAILED'` rows already existed in `documents`).
 
-**Task 002.9 Batch 1 Implemented (Blocked Pending CI #32 `pytest` Failure Diagnosis & Repair):**
-- Synchronous `DocumentScanner` protocol + `ClamAVDocumentScanner` (`zINSTREAM` TCP/Unix sockets, bounded timeouts, fail-closed `PENDING -> CLEAN | INFECTED | FAILED` transitions), `INFECTED` binary deletion preserving `Document` + `document.scanned` audit trail, strict staging/production `clamav` mode enforcement, PostgreSQL upload/content-stream rate limits (`429 RATE_LIMITED` + `Retry-After`), and minimal frontend `DocumentPreview`/`UploadInvoiceModal` status compatibility.
-- **Immediate Blocker Before Batch 2:** Inspect authenticated CI #32 (`46298837768`, job `141458857060`) Step 9 `pytest -v -ra` failure output (or reproduce under Python 3.12 + PostgreSQL 16), repair any confirmed defect, and verify `verify-frontend` + `verify-backend` pass cleanly in GitHub Actions.
+**Task 002.9.1 Implemented Locally (Awaiting Remote CI / PostgreSQL 16 Verification):**
+- Fixed `backend/alembic/versions/0003_document_failed_scan_status.py` `downgrade()` to map `FAILED -> PENDING` before restoring the legacy `0002` CHECK constraint (keeping document access fail-closed while preserving metadata and audit history) and added PostgreSQL data-migration + offline fail-closed stream regression tests in `backend/tests/test_migrations.py` and `backend/tests/test_documents.py`.
+- **Immediate Verification Prerequisite:** Commit/push Task 002.9.1 to a branch/PR and run GitHub Actions CI (`verify-frontend` + `verify-backend` `pytest -v -ra` on Python 3.12 + PostgreSQL 16) to confirm all backend tests pass before starting Batch 2.
 
 ---
 

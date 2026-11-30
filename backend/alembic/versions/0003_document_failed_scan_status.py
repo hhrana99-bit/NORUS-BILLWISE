@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
@@ -32,6 +33,15 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Map 0003-only 'FAILED' rows back to 'PENDING' before restoring the legacy
+    # 0002 constraint. Both 0002 and 0003 treat 'PENDING' as fail-closed on
+    # document streaming (only 'CLEAN' is deliverable) while preserving document
+    # metadata, storage keys, ownership, and audit history.
+    op.execute(
+        sa.text(
+            "UPDATE documents SET scan_status = 'PENDING' WHERE scan_status = 'FAILED'"
+        )
+    )
     op.drop_constraint(
         op.f("ck_documents_document_scan_status_valid"),
         "documents",

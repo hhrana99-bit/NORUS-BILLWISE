@@ -1,7 +1,18 @@
 # STATUS — Project Progress
 
-**Current Milestone:** Task 002.9 — Batch 1 (Malware Scanning Pipeline + Document Rate Limiting on `main` `c15f4b15da30e414ff5daafeea06c95a97624122`)
-**Status:** Batch 1 and Batch 1.1 (`model_copy` test migration) are committed on `main` (`c15f4b15da30e414ff5daafeea06c95a97624122`), **but GitHub Actions CI #32 (`46298837768`) FAILED at Backend Step 9 (`pytest -v -ra`)**. Task 002.9 remains in progress — CI green for Batch 1 is required before starting Batch 2 (`S3`/`MinIO` + orphan-blob cleanup) and Batch 3 (pilot Docker/HTTPS config, Demo Mode retirement, Playwright full-stack E2E).
+**Current Milestone:** Task 002.9.1 — Fix PostgreSQL Migration `0003` Downgrade Regression (on top of `main` `c15f4b15da30e414ff5daafeea06c95a97624122`)
+**Status:** Task 002.9.1 fix and regression tests are implemented in the workspace and await GitHub Actions Python 3.12 + PostgreSQL 16 verification (after CI #32 `46298837768` reported `146 passed, 1 failed` on `test_alembic_upgrade_and_downgrade_on_postgresql`). Task 002.9 Batch 2 (`S3`/`MinIO` + orphan-blob cleanup) and Batch 3 (pilot Docker/HTTPS config, Demo Mode retirement, Playwright full-stack E2E) remain blocked pending Batch 1 CI green.
+
+---
+
+## Completed Work in Task 002.9.1 (Migration `0003` Downgrade Data Compatibility)
+
+1. **Confirmed CI #32 Root Cause & Migration `0003` Fix (`backend/alembic/versions/0003_document_failed_scan_status.py`)**
+   - CI #32 (`46298837768` on `c15f4b15da30e414ff5daafeea06c95a97624122`) passed 146 backend tests and failed 1 (`tests/test_migrations.py::test_alembic_upgrade_and_downgrade_on_postgresql`) because `documents` rows with `scan_status='FAILED'` persisted by earlier integration tests violated the restored `0002` `ck_documents_document_scan_status_valid` CHECK constraint during `0003` `downgrade()`.
+   - Updated `0003_document_failed_scan_status.py` `downgrade()` to map `scan_status = 'FAILED'` rows to `'PENDING'` via parameterized static SQL before restoring the legacy `0002` CHECK constraint, preserving document rows, metadata, storage keys, and audit events while keeping `/content` streaming fail-closed (`409 DOCUMENT_SCAN_NOT_CLEAN`, since only `'CLEAN'` is deliverable under both `0002` and `0003`).
+2. **Migration & Content-Access Regression Coverage (`backend/tests/test_migrations.py`, `backend/tests/test_documents.py`)**
+   - Added `test_alembic_0003_downgrade_to_0002_migrates_failed_documents_safely` testing a populated DB (`FAILED` + `CLEAN` documents and `audit_events`) across `upgrade("head") -> downgrade("0002_invites_and_rate_limits") -> legacy CHECK rejection of 'FAILED' -> upgrade("head")`.
+   - Added offline unit test `test_get_clean_document_stream_fails_closed_for_non_clean_statuses` verifying `PENDING`, `SKIPPED_DEV`, `FAILED`, and `INFECTED` never stream or touch `storage.open_stream`.
 
 ---
 
