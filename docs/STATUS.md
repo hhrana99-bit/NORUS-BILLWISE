@@ -1,7 +1,7 @@
 # STATUS — Project Progress
 
-**Current Milestone:** Task 002.9 — Batch 2: Production Document Storage & Lifecycle Reliability (on top of verified `main` `5b552bcaa87724cdbd0544cc39ff523ae84cd727`)
-**Status:** Baseline `5b552bca` passed GitHub Actions **CI #35 (`46359287912`)** green across both `verify-frontend` (Node 22) and `verify-backend` (Python 3.12 + PostgreSQL 16). Task 002.9 Batch 2 (`S3DocumentStorage` + `LocalFilesystemStorage` parity, durable `document_deletion_outbox` + migration `0004`, safe orphan reconciliation + `app.maintenance` CLI, and mocked S3 / PG16 lifecycle test suites) is implemented in the local workspace and awaits GitHub publish + CI verification. Batch 3 (pilot Docker Compose / HTTPS hardening, `VITE_DEMO_MODE` retirement, DBA audit-table permissions, and live Playwright E2E) remains next.
+**Current Milestone:** Task 002.9.2 — Fix CI #36 Backend Test Failures (on top of Task 002.9 Batch 2 / `main` `9857c75`)
+**Status:** Commit `9857c75` (**CI #36**) passed frontend checks and `157` backend tests with `2` failures (`test_deletion_backoff_and_dto_never_exposes_storage_key` UUID `json.dumps` `TypeError`, and `test_s3_adapter_end_to_end_upload_clean_stream_and_rollback_outbox` cross-test `auth_rate_limit_buckets` `429 RATE_LIMITED` bleed). Both confirmed defects are fixed and covered by regression assertions in `backend/tests/test_storage_lifecycle.py`, awaiting GitHub publish + CI verification. Batch 3 (pilot Docker Compose / HTTPS hardening, `VITE_DEMO_MODE` retirement, DBA audit-table permissions, and live Playwright E2E) remains next.
 
 ---
 
@@ -19,6 +19,9 @@
    - Added `python -m app.maintenance` (`process-deletions`, `reconcile-storage`, `deletion-status`) producing sanitized JSON summaries without raw `storageKey`s or credentials.
 4. **Migration Parity & Automated Lifecycle Tests (`backend/tests/{test_config,test_models,test_migrations,test_storage_lifecycle}.py`)**
    - Updated model/migration assertions for 18 tables and head `0004_doc_deletion_outbox`, expanded `test_config.py`, and added offline + PostgreSQL 16 integration tests covering mocked `S3DocumentStorage`, `LocalFilesystemStorage` error propagation, deletion outbox retries/dead-lettering, concurrent worker locking + lease reclaim, orphan reconciliation protections + DB-error abort, and maintenance CLI output.
+5. **Task 002.9.2 — CI #36 Test Stabilization (`backend/tests/test_storage_lifecycle.py`)**
+   - Updated `test_deletion_backoff_and_dto_never_exposes_storage_key` to validate JSON serialization via Pydantic JSON mode (`model_dump(mode="json", by_alias=True)` / `model_dump_json(by_alias=True)`) and FastAPI `jsonable_encoder(...)`, keeping native `UUID`/`datetime` schema typing intact and verifying live `/deletion-outbox` UUID string serialization.
+   - Added `reset_rate_limit_buckets` setup/teardown isolation across `test_storage_lifecycle.py` PostgreSQL HTTP tests (`make_client` and `test_s3_adapter_end_to_end_upload_clean_stream_and_rollback_outbox`) without weakening PostgreSQL rate limiting, plus `test_auth_rate_limit_bucket_isolation_and_real_429_enforcement` verifying real `429 RATE_LIMITED` + `Retry-After` enforcement and clean boundary reset.
 
 ---
 
@@ -115,13 +118,14 @@
 - **GitHub Actions Remote CI Status:**
   - **CI #30 (`45695099597`, `main` `15ec27dc80156039f357bf11726a0a75c172394f`):** Frontend Node 22 (`PASS`), Backend Python 3.12 + PostgreSQL 16 migrations & `pytest -v -ra` (`130 passed, 0 failed` — `PASS`).
   - **CI #31 (`46297195060`, `main` `084e93391394ed4277789c4173405b917b9c9051`):** Frontend (`PASS`), Backend PG16 `alembic upgrade head` (`PASS`), Backend Step 9 `pytest -v -ra` (`FAIL` — `dataclasses.replace` on Pydantic v2 `Settings`).
-  - **CI #32 (`46298837768`, `main` `c15f4b15da30e414ff5daafeea06c95a97624122`):** Frontend Node 22 (`job=141458856773`, `PASS`); Backend (`job=141458857060`) compilation, `NoDecode`/`Settings` initialization, and PG16 `alembic upgrade head` (`PASS`), **but Step 9 `pytest -v -ra` `FAIL` (exit code 1 in 36s; raw log download returns `HTTP 403` without GitHub auth)**.
+  - **CI #35 (`46359287912`, `main` `5b552bcaa87724cdbd0544cc39ff523ae84cd727`):** Frontend Node 22 (`PASS`), Backend Python 3.12 + PostgreSQL 16 migrations & `pytest -v -ra` (`PASS`).
+  - **CI #36 (`9857c75`):** Frontend (`PASS`), Backend PG16 migrations (`PASS`), Backend `pytest` (`157 passed, 2 failed` — `test_deletion_backoff_and_dto_never_exposes_storage_key` UUID `json.dumps` `TypeError` and `test_s3_adapter_end_to_end_upload_clean_stream_and_rollback_outbox` `429 RATE_LIMITED` rate-limit bucket carryover). Both fixed in Task 002.9.2 (`backend/tests/test_storage_lifecycle.py`); pending GitHub CI re-run.
 - **Locally Executed & Passing (Container):** React TypeScript lint (`npm run lint`), 25 frontend unit tests (`npm test`), production bundle (`npm run build`), Python bytecode compilation (`python3 -m compileall -q backend/app backend/alembic backend/tests`), and stdlib TCP socket checks on `ClamAVDocumentScanner` (`python3`).
-- **Locally Blocked:** Live `pytest` execution (`backend/tests/`), Alembic migrations against PostgreSQL 16, and live Playwright browser verification against a running FastAPI + PostgreSQL 16 + `clamd` stack remain `BLOCKED` inside this container due to absent Python 3.12, `pip`, `pytest`, backend Python dependencies, Chromium, `clamd`, and PostgreSQL 16.
-- **Known Batch 1 Operational Limitations:**
-  - Scanning runs synchronously during HTTP upload using `LocalFilesystemStorage` (suitable for initial controlled-pilot throughput up to 15 MB per file, subject to `CLAMAV_TIMEOUT_SECONDS`); deployments with `DOCUMENT_SCANNER_MODE=clamav` require a live `clamd` daemon; S3/MinIO object storage and orphan-blob cleanup await Batch 2.
-- **A. Required Immediately Next (Diagnose & Fix CI #32 Backend Failure):**
-  - Retrieve authenticated CI #32 (`46298837768`, job `141458857060`) Step 9 `pytest -v -ra` failure output (or reproduce in Python 3.12 + PostgreSQL 16), repair any confirmed defect, and confirm GitHub Actions CI passes end-to-end before proceeding to Batch 2.
+- **Locally Blocked:** Live `pytest` execution (`backend/tests/`), Alembic migrations against PostgreSQL 16, and live Playwright browser verification against a running FastAPI + PostgreSQL 16 + `clamd` stack remain `BLOCKED` inside this container due to absent Python 3.12, `pip`, `pytest`, backend Python dependencies (`boto3`, `fastapi`, `sqlalchemy`, `pydantic`), Chromium, `clamd`, and PostgreSQL 16.
+- **Known Batch 1 / Batch 2 Operational Limitations:**
+  - Scanning runs synchronously during HTTP upload (suitable for initial controlled-pilot throughput up to 15 MB per file, subject to `CLAMAV_TIMEOUT_SECONDS`); deployments with `DOCUMENT_SCANNER_MODE=clamav` require a live `clamd` daemon; `DOCUMENT_STORAGE_BACKEND=s3` requires a private bucket + IAM/key credentials; deletion outbox processing and orphan reconciliation run via `python -m app.maintenance`.
+- **A. Required Immediately Next (Verify Task 002.9.2 in CI):**
+  - Publish Task 002.9.2 changes to GitHub and confirm both `verify-frontend` and `verify-backend` pass end-to-end on GitHub Actions.
 - **B. Remaining Task 002.9 Scope Before Controlled Accounting-Firm Pilot (Batches 2 & 3):**
   - **Batch 2:** Add `S3`/`MinIO` `DocumentStorage` adapter support alongside `LocalFilesystemStorage` + orphan-blob lifecycle cleanup.
   - **Batch 3:** Provide controlled pilot Docker Compose / HTTPS reverse-proxy deployment configuration (`COOKIE_SECURE=true`, `CORS_ORIGINS`, `TRUSTED_PROXIES`, `clamd` container, persistent storage), retire temporary `VITE_DEMO_MODE` bypass, verify DBA `SELECT`/`INSERT`-only role guidance on append-only audit tables, and run live Playwright Chromium E2E verification against FastAPI + PostgreSQL 16 + ClamAV.

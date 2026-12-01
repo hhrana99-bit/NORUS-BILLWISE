@@ -13,8 +13,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from fastapi.encoders import jsonable_encoder
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -392,7 +393,7 @@ def test_deletion_backoff_and_dto_never_exposes_storage_key() -> None:
     assert classify_deletion_error(StorageUnavailableError(error_category="storage_timeout")) == "storage_timeout"
 
     now = datetime.now(timezone.utc)
-    fake_job = DocumentDeletionJob(
+    fake_job_no_doc = DocumentDeletionJob(
         id=uuid.uuid4(),
         organization_id=uuid.uuid4(),
         workspace_id=uuid.uuid4(),
@@ -408,19 +409,58 @@ def test_deletion_backoff_and_dto_never_exposes_storage_key() -> None:
         completed_at=None,
         created_at=now,
     )
-    dto = DocumentDeletionJobDto.model_validate(fake_job)
-    dumped = DeletionOutboxStatusResponse(
+    fake_job_with_doc = DocumentDeletionJob(
+        id=uuid.uuid4(),
+        organization_id=fake_job_no_doc.organization_id,
+        workspace_id=fake_job_no_doc.workspace_id,
+        document_id=uuid.uuid4(),
+        storage_key="orgs/secret/workspaces/secret/file2.pdf",
+        reason="UPLOAD_ROLLBACK_CLEANUP",
+        status="FAILED",
+        attempts=5,
+        max_attempts=5,
+        next_attempt_at=now,
+        last_error_category="storage_upstream_5xx",
+        last_error_at=now,
+        completed_at=None,
+        created_at=now,
+    )
+    response_model = DeletionOutboxStatusResponse(
         summary={
             "pending": 1,
             "processing": 0,
             "succeeded": 0,
-            "failed": 0,
+            "failed": 1,
             "overdue_pending": 1,
         },
-        items=[dto],
-    ).model_dump(by_alias=True)
-    assert "storageKey" not in json.dumps(dumped)
-    assert "orgs/secret" not in json.dumps(dumped)
+        items=[
+            DocumentDeletionJobDto.model_validate(fake_job_no_doc),
+            DocumentDeletionJobDto.model_validate(fake_job_with_doc),
+        ],
+    )
+
+    # Pydantic Python mode retains uuid.UUID/datetime fields; HTTP & JSON paths must serialize cleanly.
+    dumped_json_mode = response_model.model_dump(mode="json", by_alias=True)
+    serialized_from_json_mode = json.dumps(dumped_json_mode)
+    serialized_from_model_json = response_model.model_dump_json(by_alias=True)
+    serialized_from_fastapi = json.dumps(
+        jsonable_encoder(response_model.model_dump(by_alias=True))
+    )
+
+    assert json.loads(serialized_from_model_json) == dumped_json_mode
+    assert uuid.UUID(dumped_json_mode["items"][0]["id"]) == fake_job_no_doc.id
+    assert uuid.UUID(dumped_json_mode["items"][0]["workspaceId"]) == fake_job_no_doc.workspace_id
+    assert dumped_json_mode["items"][0]["documentId"] is None
+    assert uuid.UUID(dumped_json_mode["items"][1]["documentId"]) == fake_job_with_doc.document_id
+
+    for payload in (
+        serialized_from_json_mode,
+        serialized_from_model_json,
+        serialized_from_fastapi,
+    ):
+        assert "storageKey" not in payload
+        assert "storage_key" not in payload
+        assert "orgs/secret" not in payload
 
 
 # ---------------------------------------------------------------------------
@@ -490,8 +530,27 @@ def db_session(db_session_factory: sessionmaker[Session]) -> Generator[Session, 
         yield session
 
 
+def _clear_rate_limit_buckets(pg_test_url: str) -> None:
+    clean_engine = create_engine(pg_test_url, pool_pre_ping=True)
+    try:
+        with clean_engine.begin() as conn:
+            conn.execute(text("DELETE FROM auth_rate_limit_buckets"))
+    finally:
+        clean_engine.dispose()
+
+
 @pytest.fixture
-def make_client(pg_settings: Settings) -> Generator[Callable[..., TestClient], None, None]:
+def reset_rate_limit_buckets(pg_test_url: str) -> Generator[None, None, None]:
+    _clear_rate_limit_buckets(pg_test_url)
+    yield
+    _clear_rate_limit_buckets(pg_test_url)
+
+
+@pytest.fixture
+def make_client(
+    pg_settings: Settings,
+    reset_rate_limit_buckets: None,
+) -> Generator[Callable[..., TestClient], None, None]:
     stack = ExitStack()
 
     def _factory(*, custom_settings: Settings | None = None) -> TestClient:
@@ -662,6 +721,9 @@ def test_infected_delete_failure_and_db_rollback_enqueue_durable_outbox_jobs(
     outbox_body = outbox_resp.json()
     assert outbox_body["summary"]["succeeded"] >= 1
     assert outbox_body["summary"]["failed"] >= 1
+    assert len(outbox_body["items"]) >= 2
+    assert uuid.UUID(outbox_body["items"][0]["id"])
+    assert uuid.UUID(outbox_body["items"][0]["workspaceId"]) == ws_uuid
     assert "storageKey" not in outbox_resp.text
     assert str(storage_root) not in outbox_resp.text
     assert inf_doc.storage_key not in outbox_resp.text
@@ -974,6 +1036,7 @@ def test_maintenance_cli_commands_produce_sanitized_json(
 def test_s3_adapter_end_to_end_upload_clean_stream_and_rollback_outbox(
     pg_settings: Settings,
     db_session: Session,
+    reset_rate_limit_buckets: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     mock_client = MockS3Client(expected_bucket="e2e-private-bucket")
@@ -1060,3 +1123,52 @@ def test_s3_adapter_end_to_end_upload_clean_stream_and_rollback_outbox(
     finally:
         app.dependency_overrides.clear()
         get_settings.cache_clear()
+
+
+def test_auth_rate_limit_bucket_isolation_and_real_429_enforcement(
+    pg_settings: Settings,
+    pg_test_url: str,
+    make_client: Callable[..., TestClient],
+    db_session: Session,
+) -> None:
+    """Ensure rate-limit isolation clears leftover buckets without disabling real PostgreSQL 429 enforcement."""
+    from app.services.rate_limit_service import _hash_identifier, check_and_increment_bucket
+
+    client = make_client()
+    uid = uuid.uuid4().hex[:8]
+    bucket_key = f"register:ip:{_hash_identifier('testclient')}"
+    for _ in range(pg_settings.register_rate_limit_max_attempts):
+        check_and_increment_bucket(
+            db_session,
+            bucket_key=bucket_key,
+            max_attempts=pg_settings.register_rate_limit_max_attempts,
+            window_seconds=pg_settings.rate_limit_window_seconds,
+        )
+
+    limited_resp = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": f"rl-blocked-{uid}@example.com",
+            "password": "ValidPassword123!",
+            "fullName": "Rate Limited User",
+            "organizationName": f"Rate Limited Org {uid}",
+            "workspaceName": "Primary Workspace",
+        },
+    )
+    assert limited_resp.status_code == 429
+    assert limited_resp.json()["error"]["code"] == "RATE_LIMITED"
+    assert int(limited_resp.headers["Retry-After"]) >= 1
+
+    # Clearing buckets simulates test-boundary fixture isolation and restores clean registration.
+    _clear_rate_limit_buckets(pg_test_url)
+    ok_resp = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": f"rl-isolated-{uid}@example.com",
+            "password": "ValidPassword123!",
+            "fullName": "Isolated User",
+            "organizationName": f"Isolated Org {uid}",
+            "workspaceName": "Primary Workspace",
+        },
+    )
+    assert ok_resp.status_code == 201, ok_resp.text
