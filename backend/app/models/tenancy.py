@@ -509,3 +509,61 @@ class AuthRateLimitBucket(Base):
         onupdate=utc_now,
     )
 
+
+class PilotInvitation(Base):
+    __tablename__ = "pilot_invitations"
+    __table_args__ = (
+        CheckConstraint(
+            "invited_email = lower(trim(invited_email))",
+            name="pilot_invite_email_lower",
+        ),
+        CheckConstraint(
+            "char_length(trim(invited_email)) > 0",
+            name="pilot_invite_email_non_empty",
+        ),
+        CheckConstraint(
+            "char_length(trim(issued_by)) > 0",
+            name="pilot_invite_issued_by_non_empty",
+        ),
+        CheckConstraint(
+            "NOT (used_at IS NOT NULL AND revoked_at IS NOT NULL)",
+            name="pilot_invite_used_or_revoked",
+        ),
+        Index("ix_pilot_invitations_email", "invited_email"),
+        Index("ix_pilot_invitations_expires_at", "expires_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    invited_email: Mapped[str] = mapped_column(String(255), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    allowed_organization_name: Mapped[str | None] = mapped_column(
+        String(200), nullable=True
+    )
+    issued_by: Mapped[str] = mapped_column(String(160), nullable=False)
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    used_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        default=utc_now,
+    )
+
+    used_by_user: Mapped[User | None] = relationship(foreign_keys=[used_by_user_id])
+
+

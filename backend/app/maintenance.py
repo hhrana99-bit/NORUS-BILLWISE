@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+import signal
 import sys
+import threading
 import uuid
 from collections.abc import Sequence
 
@@ -15,12 +18,20 @@ from app.services.deletion_outbox_service import (
     list_deletion_jobs,
     process_deletion_batch,
 )
+from app.services.pilot_invite_service import (
+    create_pilot_invitation,
+    derive_pilot_invite_status,
+    list_pilot_invitations,
+    revoke_pilot_invitations,
+)
 from app.services.reconciliation_storage_service import (
     ReconciliationAbortedError,
     ReconciliationMode,
     reconcile_document_storage,
 )
 from app.services.storage_service import build_document_storage
+
+logger = logging.getLogger(__name__)
 
 
 def _parse_optional_uuid(raw: str | None) -> uuid.UUID | None:
@@ -32,7 +43,7 @@ def _parse_optional_uuid(raw: str | None) -> uuid.UUID | None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.maintenance",
-        description="NORUS BILLWISE document storage & deletion outbox maintenance CLI.",
+        description="NORUS BILLWISE document storage, deletion worker, and pilot invitation CLI.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -42,6 +53,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     proc.add_argument("--limit", type=int, default=None, help="Maximum jobs to process.")
     proc.add_argument("--worker-id", type=str, default=None, help="Explicit worker identifier.")
+
+    worker = subparsers.add_parser(
+        "run-deletion-worker",
+        help="Run a long-lived deletion outbox polling worker with graceful signal shutdown.",
+    )
+    worker.add_argument(
+        "--interval-seconds",
+        type=int,
+        default=30,
+        help="Polling interval in seconds between batch runs (minimum 1).",
+    )
+    worker.add_argument("--limit", type=int, default=None, help="Maximum jobs per batch.")
+    worker.add_argument("--worker-id", type=str, default=None, help="Explicit worker identifier.")
+    worker.add_argument(
+        "--once",
+        action="store_true",
+        help="Execute a single batch cycle and exit cleanly.",
+    )
 
     rec = subparsers.add_parser(
         "reconcile-storage",
@@ -81,6 +110,52 @@ def build_parser() -> argparse.ArgumentParser:
     )
     status_cmd.add_argument("--limit", type=int, default=20)
 
+    create_invite = subparsers.add_parser(
+        "create-pilot-invite",
+        help="Issue an expiring single-use email-bound pilot registration token (printed once).",
+    )
+    create_invite.add_argument("--email", required=True, help="Invited pilot user email.")
+    create_invite.add_argument(
+        "--organization-name",
+        default=None,
+        help="Optional authorized organization name restriction.",
+    )
+    create_invite.add_argument(
+        "--issued-by",
+        default="ops-cli",
+        help="Operator identifier recorded as issuer.",
+    )
+    create_invite.add_argument(
+        "--expires-hours",
+        type=int,
+        default=None,
+        help="Validity duration in hours (defaults to PILOT_INVITATION_EXPIRE_HOURS).",
+    )
+    create_invite.add_argument(
+        "--note",
+        default=None,
+        help="Optional operator note stored on the pilot invitation.",
+    )
+
+    list_invites = subparsers.add_parser(
+        "list-pilot-invites",
+        help="List pilot invitations without exposing token hashes or plaintext tokens.",
+    )
+    list_invites.add_argument(
+        "--include-inactive",
+        action="store_true",
+        help="Include used, revoked, and expired pilot invitations.",
+    )
+    list_invites.add_argument("--limit", type=int, default=100)
+
+    revoke_invite = subparsers.add_parser(
+        "revoke-pilot-invite",
+        help="Revoke active unconsumed pilot invitations by ID or email.",
+    )
+    revoke_target = revoke_invite.add_mutually_exclusive_group(required=True)
+    revoke_target.add_argument("--id", type=str, default=None, help="Pilot invitation UUID.")
+    revoke_target.add_argument("--email", type=str, default=None, help="Invited email address.")
+
     return parser
 
 
@@ -89,12 +164,150 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     settings = get_settings()
-    configure_logging(settings.log_level)
-    engine = create_db_engine(settings.database_url, echo=False)
+    configure_logging(
+        settings.log_level,
+        log_format=settings.effective_log_format,
+        app_env=settings.app_env,
+    )
+    engine = create_db_engine(
+        settings.database_url,
+        echo=False,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+        pool_timeout=settings.db_pool_timeout_seconds,
+        pool_recycle=settings.db_pool_recycle_seconds,
+        statement_timeout_ms=settings.db_statement_timeout_ms,
+        ssl_mode=settings.effective_db_ssl_mode,
+    )
     session_factory = create_session_factory(engine)
 
     try:
+        if args.command == "create-pilot-invite":
+            expires_hours = (
+                args.expires_hours
+                if args.expires_hours is not None
+                else settings.pilot_invitation_expire_hours
+            )
+            with session_factory() as db:
+                invite, raw_token = create_pilot_invitation(
+                    db,
+                    invited_email=args.email,
+                    issued_by=args.issued_by,
+                    allowed_organization_name=args.organization_name,
+                    note=args.note,
+                    expires_hours=expires_hours,
+                )
+            print(
+                json.dumps(
+                    {
+                        "command": "create-pilot-invite",
+                        "id": str(invite.id),
+                        "invitedEmail": invite.invited_email,
+                        "allowedOrganizationName": invite.allowed_organization_name,
+                        "issuedBy": invite.issued_by,
+                        "expiresAt": invite.expires_at.isoformat(),
+                        "token": raw_token,
+                    }
+                )
+            )
+            return 0
+
+        if args.command == "list-pilot-invites":
+            with session_factory() as db:
+                invites = list_pilot_invitations(
+                    db,
+                    include_inactive=bool(args.include_inactive),
+                    limit=args.limit,
+                )
+            print(
+                json.dumps(
+                    {
+                        "command": "list-pilot-invites",
+                        "items": [
+                            {
+                                "id": str(item.id),
+                                "invitedEmail": item.invited_email,
+                                "allowedOrganizationName": item.allowed_organization_name,
+                                "issuedBy": item.issued_by,
+                                "status": derive_pilot_invite_status(item),
+                                "expiresAt": item.expires_at.isoformat(),
+                                "usedAt": item.used_at.isoformat() if item.used_at else None,
+                                "revokedAt": item.revoked_at.isoformat() if item.revoked_at else None,
+                                "createdAt": item.created_at.isoformat(),
+                            }
+                            for item in invites
+                        ],
+                    }
+                )
+            )
+            return 0
+
+        if args.command == "revoke-pilot-invite":
+            with session_factory() as db:
+                revoked_count = revoke_pilot_invitations(
+                    db,
+                    invite_id=_parse_optional_uuid(args.id),
+                    email=args.email,
+                )
+            print(
+                json.dumps(
+                    {
+                        "command": "revoke-pilot-invite",
+                        "revokedCount": revoked_count,
+                    }
+                )
+            )
+            return 0
+
         storage = build_document_storage(settings)
+
+        if args.command == "run-deletion-worker":
+            interval_seconds = max(1, int(args.interval_seconds))
+            stop_event = threading.Event()
+
+            def _handle_stop(signum: int, _frame: object) -> None:
+                logger.info("Received signal %s; stopping deletion outbox worker.", signum)
+                stop_event.set()
+
+            if threading.current_thread() is threading.main_thread():
+                signal.signal(signal.SIGTERM, _handle_stop)
+                signal.signal(signal.SIGINT, _handle_stop)
+
+            logger.info(
+                "Starting deletion outbox worker interval_seconds=%d storage=%s",
+                interval_seconds,
+                settings.redacted_storage_target(),
+            )
+            while not stop_event.is_set():
+                try:
+                    with session_factory() as db:
+                        result = process_deletion_batch(
+                            db,
+                            storage=storage,
+                            worker_id=args.worker_id,
+                            limit=args.limit or settings.document_deletion_batch_size,
+                            lease_seconds=settings.document_deletion_lease_seconds,
+                            base_backoff_seconds=settings.document_deletion_base_backoff_seconds,
+                            max_backoff_seconds=settings.document_deletion_max_backoff_seconds,
+                        )
+                    if result.claimed > 0 or args.once:
+                        logger.info(
+                            "Deletion batch processed: claimed=%d succeeded=%d retried=%d failed=%d",
+                            result.claimed,
+                            result.succeeded,
+                            result.retried,
+                            result.failed,
+                        )
+                except Exception as exc:
+                    logger.error(
+                        "Deletion worker cycle failed: type=%s",
+                        type(exc).__name__,
+                    )
+                if args.once:
+                    break
+                stop_event.wait(timeout=interval_seconds)
+            return 0
+
         with session_factory() as db:
             if args.command == "process-deletions":
                 result = process_deletion_batch(

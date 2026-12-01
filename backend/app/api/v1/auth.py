@@ -75,6 +75,7 @@ def register(
         settings=settings,
         ip_address=client_ip,
         user_agent=request.headers.get("user-agent"),
+        pilot_invite_token=payload.pilot_invite_token,
     )
     set_auth_cookies(
         response,

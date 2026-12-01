@@ -152,6 +152,9 @@ class DocumentStorage(Protocol):
     def list_objects(self, *, prefix: str | None = None) -> Iterator[StoredObjectInfo]:
         ...
 
+    def check_ready(self) -> None:
+        ...
+
 
 def sanitize_original_filename(
     raw_filename: str | None, *, fallback_ext: str = ""
@@ -634,6 +637,24 @@ class LocalFilesystemStorage:
                     last_modified=datetime.fromtimestamp(stat_res.st_mtime, tz=timezone.utc),
                 )
 
+    def check_ready(self) -> None:
+        """Verify local storage root directory is accessible and writable without writing test objects."""
+        try:
+            self._root.mkdir(parents=True, exist_ok=True)
+            resolved_root = self._root.resolve()
+            if not resolved_root.is_dir():
+                raise StorageUnavailableError(error_category="local_not_directory")
+            if not os.access(resolved_root, os.R_OK | os.W_OK | os.X_OK):
+                raise StorageUnavailableError(error_category="local_permission_denied")
+        except StorageUnavailableError:
+            raise
+        except OSError as exc:
+            logger.warning(
+                "Local filesystem readiness check failed: type=%s",
+                type(exc).__name__,
+            )
+            raise StorageUnavailableError(error_category="local_io_error") from exc
+
 
 class S3DocumentStorage:
     """Private S3 / MinIO DocumentStorage adapter with bounded streaming and zero public URLs."""
@@ -970,6 +991,21 @@ class S3DocumentStorage:
             continuation_token = response.get("NextContinuationToken")
             if not continuation_token:
                 break
+
+    def check_ready(self) -> None:
+        """Verify S3/MinIO bucket reachability via HeadBucket without writing any test objects."""
+        try:
+            self._client.head_bucket(Bucket=self._bucket)
+        except AppError:
+            raise
+        except Exception as exc:
+            category = _classify_s3_error(exc)
+            logger.warning(
+                "S3 readiness check failed: category=%s type=%s",
+                category,
+                type(exc).__name__,
+            )
+            raise StorageUnavailableError(error_category=category) from exc
 
 
 def build_document_storage(settings: Settings) -> DocumentStorage:

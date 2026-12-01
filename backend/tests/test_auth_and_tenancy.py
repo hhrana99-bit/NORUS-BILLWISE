@@ -336,6 +336,7 @@ def test_secure_cookie_flag_when_cookie_secure_true(
         database_url=pg_test_url,
         jwt_secret_key="production-test-only-signing-secret-with-32-chars",
         cookie_secure=True,
+        registration_mode="open",
         cors_origins=["https://app.norus.example"],
         log_level="WARNING",
     )

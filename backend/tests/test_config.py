@@ -330,3 +330,88 @@ def test_settings_validates_s3_storage_and_lifecycle_bounds() -> None:
             document_deletion_max_backoff_seconds=60,
         )
 
+
+def test_settings_hardens_database_pool_ssl_logging_and_pilot_registration_modes() -> None:
+    dev = Settings(
+        _env_file=None,
+        app_env="development",
+        database_url="postgresql+psycopg://postgres:realpass@localhost:5432/norus_billwise",
+        jwt_secret_key=VALID_SECRET,
+        cookie_secure=False,
+    )
+    assert dev.effective_log_format == "text"
+    assert dev.effective_registration_mode == "open"
+    assert dev.effective_db_ssl_mode == "prefer"
+
+    staging = Settings(
+        _env_file=None,
+        app_env="staging",
+        database_url="postgresql+psycopg://postgres:realpass@db.internal:5432/norus_billwise",
+        jwt_secret_key=VALID_SECRET,
+        cookie_secure=True,
+    )
+    assert staging.effective_log_format == "json"
+    assert staging.effective_registration_mode == "invite_only"
+
+    prod_remote = Settings(
+        _env_file=None,
+        app_env="production",
+        database_url="postgresql+psycopg://postgres:realpass@db.prod.internal:5432/norus_billwise",
+        jwt_secret_key=VALID_SECRET,
+        cookie_secure=True,
+        db_pool_size=20,
+        db_max_overflow=10,
+        db_statement_timeout_ms=15000,
+    )
+    assert prod_remote.effective_log_format == "json"
+    assert prod_remote.effective_registration_mode == "invite_only"
+    assert prod_remote.effective_db_ssl_mode == "require"
+    assert prod_remote.db_pool_size == 20
+    assert prod_remote.db_max_overflow == 10
+    assert prod_remote.db_statement_timeout_ms == 15000
+
+    # Production rejects disabled/allow SSL anywhere, and prefer on remote hosts
+    for bad_ssl in ("disable", "allow", "prefer"):
+        with pytest.raises(ValidationError, match="DB_SSL_MODE"):
+            Settings(
+                _env_file=None,
+                app_env="production",
+                database_url="postgresql+psycopg://postgres:realpass@db.prod.internal:5432/norus_billwise",
+                jwt_secret_key=VALID_SECRET,
+                cookie_secure=True,
+                db_ssl_mode=bad_ssl,  # type: ignore[arg-type]
+            )
+
+    # URL sslmode conflicts with DB_SSL_MODE
+    with pytest.raises(ValidationError, match="conflicts with sslmode"):
+        Settings(
+            _env_file=None,
+            app_env="staging",
+            database_url="postgresql+psycopg://postgres:realpass@db.internal:5432/norus_billwise?sslmode=disable",
+            jwt_secret_key=VALID_SECRET,
+            cookie_secure=True,
+            db_ssl_mode="require",
+        )
+
+    # Statement timeout cannot be disabled in staging/production
+    with pytest.raises(ValidationError, match="DB_STATEMENT_TIMEOUT_MS"):
+        Settings(
+            _env_file=None,
+            app_env="production",
+            database_url="postgresql+psycopg://postgres:realpass@localhost:5432/norus_billwise",
+            jwt_secret_key=VALID_SECRET,
+            cookie_secure=True,
+            db_statement_timeout_ms=0,
+        )
+
+    # Pool bounds enforced
+    with pytest.raises(ValidationError, match="DB_POOL_SIZE"):
+        Settings(
+            _env_file=None,
+            app_env="test",
+            database_url="postgresql+psycopg://postgres:realpass@localhost:5432/norus_billwise_test",
+            jwt_secret_key=VALID_SECRET,
+            db_pool_size=0,
+        )
+
+

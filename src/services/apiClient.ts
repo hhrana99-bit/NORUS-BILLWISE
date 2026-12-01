@@ -59,6 +59,7 @@ export interface RegisterApiPayload {
   fullName: string;
   organizationName?: string;
   firmType?: string;
+  pilotInviteToken?: string;
 }
 
 export interface LoginResponseDto {

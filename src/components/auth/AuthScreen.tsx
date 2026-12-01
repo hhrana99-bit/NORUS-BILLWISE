@@ -1,4 +1,4 @@
-import { AlertCircle, ArrowRight, Lock, Mail, ShieldCheck, User, Building2 } from 'lucide-react';
+import { AlertCircle, ArrowRight, Building2, KeyRound, Lock, Mail, ShieldCheck, User } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { formatApiErrorMessage } from '../../services/apiClient';
 import { useWorkspace } from '../../state/WorkspaceContext';
@@ -21,6 +21,7 @@ export function AuthScreen() {
   const [fullName, setFullName] = useState('');
   const [organizationName, setOrganizationName] = useState('');
   const [firmType, setFirmType] = useState(FIRM_TYPES[0]);
+  const [pilotInviteToken, setPilotInviteToken] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -69,6 +70,7 @@ export function AuthScreen() {
           fullName: fullName.trim(),
           organizationName: organizationName.trim() || undefined,
           firmType,
+          pilotInviteToken: pilotInviteToken.trim() || undefined,
         });
       }
     } catch (err) {
@@ -92,9 +94,9 @@ export function AuthScreen() {
               Supplier Invoice Verification &amp; GST Audit Workspace
             </h1>
             <p className="text-sm leading-relaxed text-slate-400">
-              Transform supplier bills into structured, reviewable accounting
-              records with explicit arithmetic reconciliation, duplicate checks,
-              and immutable reviewer sign-off.
+              Stage scanned supplier documents, record and reconcile GST totals
+              with deterministic arithmetic checks, surface duplicate warnings,
+              and enforce immutable reviewer sign-off before export.
             </p>
           </div>
         </div>
@@ -152,7 +154,7 @@ export function AuthScreen() {
             <p className="mt-1 text-xs text-slate-500">
               {mode === 'login'
                 ? 'Authenticate with HttpOnly cookie session & CSRF protection.'
-                : 'Register a new user and initialize a firm workspace.'}
+                : 'Register your practice workspace (pilot invite token required on gated servers).'}
             </p>
           </div>
 
@@ -290,6 +292,32 @@ export function AuthScreen() {
                 </p>
               )}
             </div>
+
+            {mode === 'register' && (
+              <div>
+                <label
+                  htmlFor="auth-pilot-invite-token"
+                  className="block text-xs font-medium text-slate-700"
+                >
+                  Pilot Invitation Token
+                </label>
+                <div className="relative mt-1">
+                  <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    id="auth-pilot-invite-token"
+                    type="text"
+                    autoComplete="off"
+                    value={pilotInviteToken}
+                    onChange={(e) => setPilotInviteToken(e.target.value)}
+                    placeholder="nbw_pilot_... (required in invite-only pilot mode)"
+                    className="h-10 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 font-mono text-xs text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/15"
+                  />
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Single-use, email-bound token issued by your pilot administrator.
+                </p>
+              </div>
+            )}
 
             <button
               type="submit"

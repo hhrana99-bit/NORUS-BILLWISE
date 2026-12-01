@@ -8,27 +8,24 @@ import {resolveDemoMode} from './src/config/demoMode.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export const DEMO_MODE_PRODUCTION_WARNING =
-  '[NORUS BILLWISE SECURITY WARNING] VITE_DEMO_MODE="true" is active in a production build. Sign-in is bypassed with read-only synthetic sample data. Do NOT deploy this build for real customer workspaces.';
+export const DEMO_MODE_PRODUCTION_ERROR =
+  '[NORUS BILLWISE SECURITY ERROR] VITE_DEMO_MODE="true" is strictly prohibited in production builds because it bypasses authentication with synthetic sample data. Unset VITE_DEMO_MODE or set VITE_DEMO_MODE="false" before running a production build.';
 
-export function checkProductionDemoModeWarning(
+export function assertProductionDemoModeDisabled(
   mode: string,
   envDir: string = process.cwd(),
-  warn: (message: string) => void = console.warn,
   processEnv: NodeJS.ProcessEnv = process.env
-): boolean {
+): void {
   const fileEnv = loadEnv(mode, envDir, 'VITE_');
   const effectiveDemoMode =
     processEnv.VITE_DEMO_MODE ?? fileEnv.VITE_DEMO_MODE;
   if (mode === 'production' && resolveDemoMode({VITE_DEMO_MODE: effectiveDemoMode})) {
-    warn(DEMO_MODE_PRODUCTION_WARNING);
-    return true;
+    throw new Error(DEMO_MODE_PRODUCTION_ERROR);
   }
-  return false;
 }
 
 export default defineConfig(({mode}) => {
-  checkProductionDemoModeWarning(mode, process.cwd());
+  assertProductionDemoModeDisabled(mode, process.cwd());
 
   return {
     plugins: [

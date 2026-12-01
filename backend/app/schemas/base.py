@@ -26,6 +26,8 @@ class HealthResponse(ApiModel):
 class ReadyResponse(ApiModel):
     status: str
     database: str
+    scanner: str
+    storage: str
     detail: str | None = None
 
 

@@ -1,0 +1,68 @@
+# NORUS BILLWISE Nginx Reverse Proxy & SPA Static Configuration
+#
+# TLS TERMINATION BOUNDARY:
+# This container listens on plain HTTP (port 8080) inside the private Docker
+# network / edge boundary. Production and shared staging MUST terminate TLS 1.2+
+# in front of this proxy (e.g., ALB/Cloudflare/external TLS ingress) and pass
+# X-Forwarded-Proto: https, plus set:
+#   NGINX_HSTS_DIRECTIVE='add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;'
+
+server {
+    listen 8080;
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    client_max_body_size 16m;
+
+    location = /nginx-health {
+        access_log off;
+        add_header Content-Type "text/plain" always;
+        return 200 "ok\n";
+    }
+
+    location /api/ {
+        proxy_pass http://${BACKEND_UPSTREAM};
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+        proxy_set_header X-Request-ID $norus_request_id;
+
+        proxy_connect_timeout 10s;
+        proxy_send_timeout 60s;
+        proxy_read_timeout 60s;
+        proxy_request_buffering off;
+
+        # Preserve FastAPI's Content-Security-Policy: sandbox on inline /content PDFs,
+        # and allow SAMEORIGIN framing so DocumentPreview's same-origin sandbox iframe renders PDFs.
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+        ${NGINX_HSTS_DIRECTIVE}
+    }
+
+    location /assets/ {
+        try_files $uri =404;
+        expires 1y;
+        add_header Cache-Control "public, immutable" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        ${NGINX_HSTS_DIRECTIVE}
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' blob:; frame-ancestors 'none'; object-src 'self'; base-uri 'self'; form-action 'self';" always;
+        ${NGINX_HSTS_DIRECTIVE}
+    }
+}

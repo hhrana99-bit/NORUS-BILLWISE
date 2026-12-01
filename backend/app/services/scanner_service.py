@@ -194,6 +194,53 @@ class ClamAVDocumentScanner:
                     pass
 
 
+    def ping(self, timeout_seconds: float | None = None) -> bool:
+        """Send a bounded zPING command to clamd and require an exact PONG\\0 response."""
+        effective_timeout = (
+            float(timeout_seconds) if timeout_seconds is not None else self.timeout_seconds
+        )
+        if effective_timeout <= 0:
+            raise ValueError("timeout_seconds must be greater than 0.")
+        deadline = time.monotonic() + effective_timeout
+        sock: socket.socket | None = None
+        try:
+            sock = self._connect(deadline)
+            self._send_all(sock, b"zPING\0", deadline)
+
+            response_buf = bytearray()
+            while True:
+                sock.settimeout(self._remaining_timeout(deadline))
+                data = sock.recv(64 - len(response_buf))
+                if not data:
+                    break
+                response_buf.extend(data)
+                if len(response_buf) >= 64 or b"\x00" in data:
+                    break
+
+            return bytes(response_buf) == b"PONG\0"
+        except TimeoutError:
+            logger.warning("ClamAV ping timed out after %.2fs.", effective_timeout)
+            return False
+        except OSError as exc:
+            logger.warning(
+                "ClamAV ping failed: type=%s",
+                type(exc).__name__,
+            )
+            return False
+        except Exception as exc:
+            logger.warning(
+                "Unexpected ClamAV ping error: type=%s",
+                type(exc).__name__,
+            )
+            return False
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
+
 class DevStubCleanScanner:
     """Explicit non-production scanner stub for local development and tests."""
 

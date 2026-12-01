@@ -39,6 +39,13 @@ jobs:
       - name: Build production bundle
         run: npm run build
 
+      - name: Verify production build rejects VITE_DEMO_MODE=true
+        run: |
+          if VITE_DEMO_MODE=true npm run build; then
+            echo "ERROR: Production build must fail when VITE_DEMO_MODE=true"
+            exit 1
+          fi
+
   verify-backend:
     name: Backend Compilation, Pytest & PostgreSQL 16 Migrations
     runs-on: ubuntu-latest
@@ -80,7 +87,7 @@ jobs:
 
       - name: Verify backend Python compilation
         working-directory: backend
-        run: python -m compileall -q app alembic tests
+        run: python -m compileall -q app alembic tests ../deploy/integration
 
       - name: Install backend dependencies
         working-directory: backend

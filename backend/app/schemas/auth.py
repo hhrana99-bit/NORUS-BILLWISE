@@ -33,6 +33,7 @@ class RegisterRequest(ApiModel):
         min_length=1,
         max_length=120,
     )
+    pilot_invite_token: str | None = Field(default=None, max_length=256)
 
     @field_validator("email")
     @classmethod
@@ -60,6 +61,16 @@ class RegisterRequest(ApiModel):
     def validate_org_name(cls, value: str | None) -> str | None:
         if value is None:
             return None
+        stripped = value.strip()
+        return stripped or None
+
+    @field_validator("pilot_invite_token")
+    @classmethod
+    def validate_pilot_invite_token(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if "\x00" in value or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("Invalid pilot invitation token.")
         stripped = value.strip()
         return stripped or None
 

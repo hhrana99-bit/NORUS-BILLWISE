@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import logging
 import re
+import time
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any
@@ -12,14 +14,31 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.api.v1 import api_v1_router
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError, build_error_response, register_exception_handlers
-from app.core.logging import configure_logging
+from app.core.logging import configure_logging, reset_request_id, set_request_id
 from app.db.session import create_db_engine, create_session_factory
 from app.services.storage_service import MAX_DOCUMENT_UPLOAD_REQUEST_BYTES
+
+request_logger = logging.getLogger("norus.access")
 
 UPLOAD_SIZE_LIMIT_MESSAGE = (
     "Document upload request body exceeds the 16 MiB maximum request size "
     "(15 MB file limit plus 1 MiB multipart overhead)."
 )
+
+_SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$")
+
+
+def _extract_valid_inbound_request_id(scope: Scope) -> str | None:
+    for name, raw_val in scope.get("headers", []):
+        if name.lower() == b"x-request-id":
+            try:
+                candidate = raw_val.decode("ascii").strip()
+            except UnicodeDecodeError:
+                return None
+            if _SAFE_REQUEST_ID_RE.fullmatch(candidate):
+                return candidate
+            return None
+    return None
 
 
 class _UploadSizeExceededError(AppError):
@@ -34,7 +53,7 @@ class _UploadSizeExceededError(AppError):
 
 
 class RequestIdMiddleware:
-    """Pure ASGI middleware attaching a per-request ID to scope.state and X-Request-ID header."""
+    """Pure ASGI middleware attaching/forwarding X-Request-ID and structured access logging."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -44,13 +63,21 @@ class RequestIdMiddleware:
             await self.app(scope, receive, send)
             return
 
-        request_id = f"req_{uuid.uuid4().hex[:16]}"
+        request_id = _extract_valid_inbound_request_id(scope) or f"req_{uuid.uuid4().hex[:16]}"
         scope_state = scope.setdefault("state", {})
         if isinstance(scope_state, dict):
             scope_state["request_id"] = request_id
 
+        ctx_token = set_request_id(request_id)
+        started_at = time.monotonic()
+        status_code: int | None = None
+
         async def send_with_request_id(message: Message) -> None:
+            nonlocal status_code
             if message["type"] == "http.response.start":
+                raw_status = message.get("status")
+                if isinstance(raw_status, int):
+                    status_code = raw_status
                 raw_headers = list(message.get("headers", []))
                 has_header = any(
                     name.lower() == b"x-request-id" for name, _ in raw_headers
@@ -60,7 +87,22 @@ class RequestIdMiddleware:
                     message = {**message, "headers": raw_headers}
             await send(message)
 
-        await self.app(scope, receive, send_with_request_id)
+        try:
+            await self.app(scope, receive, send_with_request_id)
+        finally:
+            duration_ms = round((time.monotonic() - started_at) * 1000.0, 2)
+            path = str(scope.get("path", ""))
+            method = str(scope.get("method", ""))
+            request_logger.info(
+                "HTTP request completed",
+                extra={
+                    "method": method,
+                    "path": path,
+                    "statusCode": status_code,
+                    "durationMs": duration_ms,
+                },
+            )
+            reset_request_id(ctx_token)
 
 
 class DocumentUploadSizeLimitMiddleware:
@@ -190,11 +232,21 @@ class DocumentUploadSizeLimitMiddleware:
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Create and configure the FastAPI application instance."""
     active_settings = settings or get_settings()
-    configure_logging(active_settings.log_level)
+    configure_logging(
+        active_settings.log_level,
+        log_format=active_settings.effective_log_format,
+        app_env=active_settings.app_env,
+    )
 
     engine = create_db_engine(
         active_settings.database_url,
         echo=active_settings.db_echo,
+        pool_size=active_settings.db_pool_size,
+        max_overflow=active_settings.db_max_overflow,
+        pool_timeout=active_settings.db_pool_timeout_seconds,
+        pool_recycle=active_settings.db_pool_recycle_seconds,
+        statement_timeout_ms=active_settings.db_statement_timeout_ms,
+        ssl_mode=active_settings.effective_db_ssl_mode,
     )
     session_factory = create_session_factory(engine)
 

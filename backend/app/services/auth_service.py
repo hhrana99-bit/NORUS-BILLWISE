@@ -36,6 +36,7 @@ from app.models.tenancy import (
     utc_now,
 )
 from app.services.audit_service import record_audit_event
+from app.services.pilot_invite_service import lock_and_validate_pilot_invite
 
 
 @dataclass(frozen=True)
@@ -221,6 +222,7 @@ def register_user(
     settings: Settings,
     ip_address: str | None,
     user_agent: str | None,
+    pilot_invite_token: str | None = None,
 ) -> tuple[
     User,
     tuple[Organization, OrganizationMembership] | None,
@@ -228,10 +230,20 @@ def register_user(
     IssuedSessionTokens,
 ]:
     normalized_email = email.strip().lower()
+    invite_required = settings.effective_registration_mode == "invite_only"
+    pilot_invite = lock_and_validate_pilot_invite(
+        db,
+        raw_token=pilot_invite_token,
+        email=normalized_email,
+        organization_name=organization_name,
+        required=invite_required,
+    )
+
     existing_user = db.scalar(
         select(User.id).where(func.lower(User.email) == normalized_email)
     )
     if existing_user is not None:
+        db.rollback()
         raise AppError(
             status_code=status.HTTP_409_CONFLICT,
             code="EMAIL_ALREADY_EXISTS",
@@ -330,7 +342,14 @@ def register_user(
             user_agent=user_agent,
         )
 
+        if pilot_invite is not None:
+            pilot_invite.used_at = utc_now()
+            pilot_invite.used_by_user_id = user.id
+
         if primary_org_id is not None and ws_bundle is not None:
+            audit_metadata: dict[str, object] = {"sessionId": str(issued.session.id)}
+            if pilot_invite is not None:
+                audit_metadata["pilotInviteId"] = str(pilot_invite.id)
             record_audit_event(
                 db,
                 organization_id=primary_org_id,
@@ -341,7 +360,7 @@ def register_user(
                 entity_id=ws_bundle[0].id,
                 summary="Registered new account and provisioned initial organization and workspace.",
                 tone="success",
-                metadata={"sessionId": str(issued.session.id)},
+                metadata=audit_metadata,
                 ip_address=ip_address,
             )
 

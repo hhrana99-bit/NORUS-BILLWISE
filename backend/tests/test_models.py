@@ -13,6 +13,7 @@ EXPECTED_TABLES = {
     "workspace_settings",
     "organization_memberships",
     "organization_invitations",
+    "pilot_invitations",
     "workspace_memberships",
     "auth_rate_limit_buckets",
     "suppliers",
@@ -28,7 +29,7 @@ EXPECTED_TABLES = {
 
 
 def test_all_tables_registered_on_metadata() -> None:
-    assert len(EXPECTED_TABLES) == 18
+    assert len(EXPECTED_TABLES) == 19
     assert set(Base.metadata.tables.keys()) == EXPECTED_TABLES
 
 

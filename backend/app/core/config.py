@@ -4,10 +4,15 @@ import ipaddress
 import json
 from functools import lru_cache
 from typing import Annotated, Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+_ALLOWED_SSL_MODES = frozenset(
+    {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
+)
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 def _parse_string_list(value: Any, *, field_name: str) -> list[str]:
@@ -40,11 +45,21 @@ class Settings(BaseSettings):
     app_env: Literal["development", "test", "staging", "production"] = "development"
     api_v1_prefix: str = "/api/v1"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    log_format: Literal["auto", "json", "text"] = "auto"
 
     database_url: str = Field(
         ...,
         description="PostgreSQL SQLAlchemy connection URL (postgresql+psycopg://...)",
     )
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
+    db_pool_timeout_seconds: int = 30
+    db_pool_recycle_seconds: int = 1800
+    db_statement_timeout_ms: int = 30000
+    db_ssl_mode: Literal[
+        "auto", "disable", "allow", "prefer", "require", "verify-ca", "verify-full"
+    ] = "auto"
+
     jwt_secret_key: SecretStr = Field(
         ...,
         description="Signing secret for short-lived access cookies (min 32 chars).",
@@ -64,6 +79,8 @@ class Settings(BaseSettings):
             "X-Forwarded-For. Empty disables forwarded-header trust."
         ),
     )
+    registration_mode: Literal["auto", "open", "invite_only"] = "auto"
+    pilot_invitation_expire_hours: int = 72
     document_storage_backend: Literal["local", "s3"] = "local"
     document_storage_root: str = "./var/documents"
     s3_bucket: str | None = None
@@ -132,6 +149,44 @@ class Settings(BaseSettings):
             raise ValueError(
                 "DATABASE_URL must use PostgreSQL (postgresql+psycopg://... or postgresql://...)."
             )
+
+        parsed_db = urlparse(db_url)
+        db_host = (parsed_db.hostname or "").lower()
+        query_params = parse_qs(parsed_db.query)
+        url_ssl_values = [val.strip().lower() for val in query_params.get("sslmode", []) if val.strip()]
+        if len(set(url_ssl_values)) > 1:
+            raise ValueError("DATABASE_URL contains conflicting sslmode query parameters.")
+        url_ssl_mode = url_ssl_values[0] if url_ssl_values else None
+        if url_ssl_mode is not None and url_ssl_mode not in _ALLOWED_SSL_MODES:
+            raise ValueError(
+                "DATABASE_URL sslmode must be one of disable, allow, prefer, require, verify-ca, or verify-full."
+            )
+        if (
+            self.db_ssl_mode != "auto"
+            and url_ssl_mode is not None
+            and url_ssl_mode != self.db_ssl_mode
+        ):
+            raise ValueError(
+                "DB_SSL_MODE conflicts with sslmode query parameter in DATABASE_URL."
+            )
+
+        if not (1 <= self.db_pool_size <= 100):
+            raise ValueError("DB_POOL_SIZE must be between 1 and 100.")
+        if not (0 <= self.db_max_overflow <= 100):
+            raise ValueError("DB_MAX_OVERFLOW must be between 0 and 100.")
+        if not (1 <= self.db_pool_timeout_seconds <= 120):
+            raise ValueError("DB_POOL_TIMEOUT_SECONDS must be between 1 and 120.")
+        if not (60 <= self.db_pool_recycle_seconds <= 86400):
+            raise ValueError("DB_POOL_RECYCLE_SECONDS must be between 60 and 86400.")
+        if self.db_statement_timeout_ms != 0 and not (
+            1000 <= self.db_statement_timeout_ms <= 600000
+        ):
+            raise ValueError(
+                "DB_STATEMENT_TIMEOUT_MS must be 0 or between 1000 and 600000 milliseconds."
+            )
+
+        if not (1 <= self.pilot_invitation_expire_hours <= 720):
+            raise ValueError("PILOT_INVITATION_EXPIRE_HOURS must be between 1 and 720.")
 
         if not self.api_v1_prefix.startswith("/"):
             raise ValueError("API_V1_PREFIX must begin with '/'.")
@@ -337,6 +392,10 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "ORPHAN_RECONCILIATION_MIN_AGE_SECONDS must be at least 60 in staging and production environments."
                 )
+            if self.db_statement_timeout_ms == 0:
+                raise ValueError(
+                    "DB_STATEMENT_TIMEOUT_MS cannot be disabled (0) in staging and production environments."
+                )
             if "CHANGE_ME" in secret_value.upper():
                 raise ValueError(
                     "JWT_SECRET_KEY cannot use a placeholder value in staging or production."
@@ -345,13 +404,53 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "S3 credentials cannot use placeholder values in staging or production."
                 )
-            parsed = urlparse(db_url)
-            if parsed.password and "CHANGE_ME" in parsed.password.upper():
+            if parsed_db.password and "CHANGE_ME" in parsed_db.password.upper():
                 raise ValueError(
                     "DATABASE_URL cannot use a placeholder password in staging or production."
                 )
 
+        if self.app_env == "production":
+            explicit_ssl = url_ssl_mode or (
+                None if self.db_ssl_mode == "auto" else self.db_ssl_mode
+            )
+            if explicit_ssl in {"disable", "allow"}:
+                raise ValueError(
+                    "DB_SSL_MODE cannot be 'disable' or 'allow' in production environments."
+                )
+            if db_host not in _LOOPBACK_HOSTS and explicit_ssl == "prefer":
+                raise ValueError(
+                    "Remote PostgreSQL connections in production require DB_SSL_MODE to be 'require', 'verify-ca', or 'verify-full'."
+                )
+
         return self
+
+    @property
+    def effective_log_format(self) -> Literal["json", "text"]:
+        if self.log_format == "auto":
+            return "json" if self.app_env in {"staging", "production"} else "text"
+        return self.log_format
+
+    @property
+    def effective_registration_mode(self) -> Literal["open", "invite_only"]:
+        if self.registration_mode == "auto":
+            return "invite_only" if self.app_env in {"staging", "production"} else "open"
+        return self.registration_mode
+
+    @property
+    def effective_db_ssl_mode(
+        self,
+    ) -> Literal["disable", "allow", "prefer", "require", "verify-ca", "verify-full"]:
+        parsed_db = urlparse(self.database_url.strip())
+        query_params = parse_qs(parsed_db.query)
+        url_ssl_values = [val.strip().lower() for val in query_params.get("sslmode", []) if val.strip()]
+        if url_ssl_values:
+            return url_ssl_values[0]  # type: ignore[return-value]
+        if self.db_ssl_mode != "auto":
+            return self.db_ssl_mode
+        db_host = (parsed_db.hostname or "").lower()
+        if self.app_env == "production" and db_host not in _LOOPBACK_HOSTS:
+            return "require"
+        return "prefer"
 
     def redacted_database_target(self) -> str:
         """Return database host/name without exposing credentials."""

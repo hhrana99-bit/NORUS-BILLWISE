@@ -41,8 +41,8 @@ import {
   writeLocalUiPrefs,
 } from '../src/state/WorkspaceContext.tsx';
 import {
-  DEMO_MODE_PRODUCTION_WARNING,
-  checkProductionDemoModeWarning,
+  DEMO_MODE_PRODUCTION_ERROR,
+  assertProductionDemoModeDisabled,
 } from '../vite.config.ts';
 
 test('resolveDemoMode defaults to false and requires explicit VITE_DEMO_MODE=true', () => {
@@ -363,67 +363,41 @@ test('demoDataService provides isolated synthetic data across all 6 workspace vi
   assert.equal(auditPage1.total >= 2, true);
 });
 
-test('Vite production security warning checks effective loadEnv (.env.production/.env.local) and processEnv', () => {
+test('Vite production security guard fails build when VITE_DEMO_MODE=true via .env or processEnv', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'norus-vite-env-'));
   try {
-    const warnings: string[] = [];
     const emptyEnv = {} as NodeJS.ProcessEnv;
 
-    // 1. Default without env files or processEnv -> no warning
-    assert.equal(
-      checkProductionDemoModeWarning(
-        'production',
-        tmpDir,
-        (msg) => warnings.push(msg),
-        emptyEnv
-      ),
-      false
-    );
-    assert.equal(warnings.length, 0);
+    // 1. Default without env files or processEnv -> allowed
+    assert.doesNotThrow(() => {
+      assertProductionDemoModeDisabled('production', tmpDir, emptyEnv);
+    });
 
-    // 2. .env.local with VITE_DEMO_MODE=true in production mode -> warns
+    // 2. .env.local with VITE_DEMO_MODE=true in production mode -> throws hard build error
     fs.writeFileSync(
       path.join(tmpDir, '.env.local'),
       'VITE_DEMO_MODE=true\n',
       'utf8'
     );
-    assert.equal(
-      checkProductionDemoModeWarning(
-        'production',
-        tmpDir,
-        (msg) => warnings.push(msg),
-        emptyEnv
-      ),
-      true
+    assert.throws(
+      () => assertProductionDemoModeDisabled('production', tmpDir, emptyEnv),
+      (err: unknown) =>
+        err instanceof Error && err.message === DEMO_MODE_PRODUCTION_ERROR
     );
-    assert.equal(warnings.length, 1);
-    assert.equal(warnings[0], DEMO_MODE_PRODUCTION_WARNING);
 
-    // 3. Development mode with VITE_DEMO_MODE=true -> no production warning
-    assert.equal(
-      checkProductionDemoModeWarning(
-        'development',
-        tmpDir,
-        (msg) => warnings.push(msg),
-        emptyEnv
-      ),
-      false
-    );
-    assert.equal(warnings.length, 1);
+    // 3. Development mode with VITE_DEMO_MODE=true -> allowed
+    assert.doesNotThrow(() => {
+      assertProductionDemoModeDisabled('development', tmpDir, emptyEnv);
+    });
 
-    // 4. Shell processEnv VITE_DEMO_MODE=false overrides .env.local -> no warning
-    assert.equal(
-      checkProductionDemoModeWarning(
-        'production',
-        tmpDir,
-        (msg) => warnings.push(msg),
-        { VITE_DEMO_MODE: 'false' } as NodeJS.ProcessEnv
-      ),
-      false
-    );
-    assert.equal(warnings.length, 1);
+    // 4. Shell processEnv VITE_DEMO_MODE=false overrides .env.local -> allowed
+    assert.doesNotThrow(() => {
+      assertProductionDemoModeDisabled('production', tmpDir, {
+        VITE_DEMO_MODE: 'false',
+      } as NodeJS.ProcessEnv);
+    });
 
-    // 5. .env.production with VITE_DEMO_MODE="TRUE" overrides .env.local=false -> warns
+    // 5. .env.production with VITE_DEMO_MODE="TRUE" overrides .env.local=false -> throws
     fs.writeFileSync(
       path.join(tmpDir, '.env.local'),
       'VITE_DEMO_MODE="false"\n',
@@ -434,33 +408,26 @@ test('Vite production security warning checks effective loadEnv (.env.production
       'VITE_DEMO_MODE="TRUE"\n',
       'utf8'
     );
-    assert.equal(
-      checkProductionDemoModeWarning(
-        'production',
-        tmpDir,
-        (msg) => warnings.push(msg),
-        emptyEnv
-      ),
-      true
+    assert.throws(
+      () => assertProductionDemoModeDisabled('production', tmpDir, emptyEnv),
+      (err: unknown) =>
+        err instanceof Error && err.message === DEMO_MODE_PRODUCTION_ERROR
     );
-    assert.equal(warnings.length, 2);
 
-    // 6. Shell processEnv VITE_DEMO_MODE=true in production mode -> warns even when .env files are false
+    // 6. Shell processEnv VITE_DEMO_MODE=true in production mode -> throws even when .env files are false
     fs.writeFileSync(
       path.join(tmpDir, '.env.production'),
       'VITE_DEMO_MODE="false"\n',
       'utf8'
     );
-    assert.equal(
-      checkProductionDemoModeWarning(
-        'production',
-        tmpDir,
-        (msg) => warnings.push(msg),
-        { VITE_DEMO_MODE: 'true' } as NodeJS.ProcessEnv
-      ),
-      true
+    assert.throws(
+      () =>
+        assertProductionDemoModeDisabled('production', tmpDir, {
+          VITE_DEMO_MODE: 'true',
+        } as NodeJS.ProcessEnv),
+      (err: unknown) =>
+        err instanceof Error && err.message === DEMO_MODE_PRODUCTION_ERROR
     );
-    assert.equal(warnings.length, 3);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
