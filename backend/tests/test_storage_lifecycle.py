@@ -443,11 +443,12 @@ def test_deletion_backoff_and_dto_never_exposes_storage_key() -> None:
     dumped_json_mode = response_model.model_dump(mode="json", by_alias=True)
     serialized_from_json_mode = json.dumps(dumped_json_mode)
     serialized_from_model_json = response_model.model_dump_json(by_alias=True)
-    serialized_from_fastapi = json.dumps(
-        jsonable_encoder(response_model.model_dump(by_alias=True))
-    )
+    encoded_for_fastapi = jsonable_encoder(response_model.model_dump(by_alias=True))
+    serialized_from_fastapi = json.dumps(encoded_for_fastapi)
 
-    assert json.loads(serialized_from_model_json) == dumped_json_mode
+    assert DeletionOutboxStatusResponse.model_validate_json(serialized_from_model_json) == response_model
+    assert DeletionOutboxStatusResponse.model_validate(dumped_json_mode) == response_model
+    assert DeletionOutboxStatusResponse.model_validate(encoded_for_fastapi) == response_model
     assert uuid.UUID(dumped_json_mode["items"][0]["id"]) == fake_job_no_doc.id
     assert uuid.UUID(dumped_json_mode["items"][0]["workspaceId"]) == fake_job_no_doc.workspace_id
     assert dumped_json_mode["items"][0]["documentId"] is None
@@ -1148,27 +1149,18 @@ def test_auth_rate_limit_bucket_isolation_and_real_429_enforcement(
     limited_resp = client.post(
         "/api/v1/auth/register",
         json={
-            "email": f"rl-blocked-{uid}@example.com",
-            "password": "ValidPassword123!",
+            "email": f"rl-blocked-{uid}@example.invalid",
+            "password": "StrongPractice!2026",
             "fullName": "Rate Limited User",
             "organizationName": f"Rate Limited Org {uid}",
-            "workspaceName": "Primary Workspace",
+            "firmType": "Chartered Accountancy Practice",
         },
     )
-    assert limited_resp.status_code == 429
+    assert limited_resp.status_code == 429, limited_resp.text
     assert limited_resp.json()["error"]["code"] == "RATE_LIMITED"
     assert int(limited_resp.headers["Retry-After"]) >= 1
 
     # Clearing buckets simulates test-boundary fixture isolation and restores clean registration.
     _clear_rate_limit_buckets(pg_test_url)
-    ok_resp = client.post(
-        "/api/v1/auth/register",
-        json={
-            "email": f"rl-isolated-{uid}@example.com",
-            "password": "ValidPassword123!",
-            "fullName": "Isolated User",
-            "organizationName": f"Isolated Org {uid}",
-            "workspaceName": "Primary Workspace",
-        },
-    )
-    assert ok_resp.status_code == 201, ok_resp.text
+    ok_reg = _register_user(client, prefix="rl_isolated", org_name=f"Isolated Org {uid}")
+    assert ok_reg["workspace"]["workspaceId"]
