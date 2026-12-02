@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import subprocess
+import sys
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -367,6 +371,7 @@ def test_maintenance_cli_pilot_invite_lifecycle(
         monkeypatch.setenv("JWT_SECRET_KEY", TEST_JWT_SECRET)
         monkeypatch.setenv("APP_ENV", "test")
         monkeypatch.setenv("COOKIE_SECURE", "false")
+        monkeypatch.setenv("LOG_LEVEL", "INFO")
 
         rc_create = maintenance_main(
             [
@@ -382,15 +387,21 @@ def test_maintenance_cli_pilot_invite_lifecycle(
             ]
         )
         assert rc_create == 0
-        created_payload = json.loads(capsys.readouterr().out)
+        create_cap = capsys.readouterr()
+        created_payload = json.loads(create_cap.out)
         assert created_payload["invitedEmail"] == email
         assert created_payload["token"].startswith("nbw_pilot_")
+        assert "Issued pilot invitation" in create_cap.err
+        assert created_payload["token"] not in create_cap.err
+        assert TEST_JWT_SECRET not in create_cap.out
+        assert TEST_JWT_SECRET not in create_cap.err
 
         rc_list = maintenance_main(["list-pilot-invites"])
         assert rc_list == 0
-        list_out = capsys.readouterr().out
-        assert created_payload["token"] not in list_out
-        list_payload = json.loads(list_out)
+        list_cap = capsys.readouterr()
+        assert created_payload["token"] not in list_cap.out
+        assert created_payload["token"] not in list_cap.err
+        list_payload = json.loads(list_cap.out)
         assert any(
             item["id"] == created_payload["id"] and item["status"] == "ACTIVE"
             for item in list_payload["items"]
@@ -398,7 +409,70 @@ def test_maintenance_cli_pilot_invite_lifecycle(
 
         rc_revoke = maintenance_main(["revoke-pilot-invite", "--id", created_payload["id"]])
         assert rc_revoke == 0
-        revoke_payload = json.loads(capsys.readouterr().out)
+        revoke_cap = capsys.readouterr()
+        revoke_payload = json.loads(revoke_cap.out)
         assert revoke_payload["revokedCount"] == 1
+        assert "Revoked 1 active pilot invitation" in revoke_cap.err
+        assert created_payload["token"] not in revoke_cap.err
     finally:
         get_settings.cache_clear()
+
+
+def test_maintenance_cli_subprocess_pilot_invite_parses_clean_json_stdout(
+    pg_test_url: str,
+) -> None:
+    uid = uuid.uuid4().hex[:10]
+    email = f"cli.subproc.{uid}@example.invalid"
+    backend_root = str(Path(__file__).resolve().parents[1])
+
+    env = os.environ.copy()
+    env["DATABASE_URL"] = pg_test_url
+    env["JWT_SECRET_KEY"] = TEST_JWT_SECRET
+    env["APP_ENV"] = "test"
+    env["COOKIE_SECURE"] = "false"
+    env["LOG_LEVEL"] = "INFO"
+    env["PYTHONPATH"] = backend_root
+
+    create_proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "app.maintenance",
+            "create-pilot-invite",
+            "--email",
+            email,
+            "--organization-name",
+            f"Subproc Practice {uid}",
+            "--issued-by",
+            "ci-subprocess",
+        ],
+        cwd=backend_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    created = json.loads(create_proc.stdout)
+    assert created["invitedEmail"] == email
+    assert created["token"].startswith("nbw_pilot_")
+    assert "Issued pilot invitation" in create_proc.stderr
+    assert created["token"] not in create_proc.stderr
+
+    revoke_proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "app.maintenance",
+            "revoke-pilot-invite",
+            "--id",
+            created["id"],
+        ],
+        cwd=backend_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    revoked = json.loads(revoke_proc.stdout)
+    assert revoked["revokedCount"] == 1
+    assert "Revoked 1 active pilot invitation" in revoke_proc.stderr

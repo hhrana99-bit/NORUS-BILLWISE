@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import subprocess
 import sys
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -98,12 +103,186 @@ def test_json_log_formatter_emits_request_id_and_suppresses_tracebacks_in_produc
 
 def test_configure_logging_chooses_json_in_production_and_readable_text_in_dev() -> None:
     configure_logging("INFO", log_format="json", app_env="production")
-    root_handlers = logging.getLogger().handlers
-    assert any(isinstance(h.formatter, JsonLogFormatter) for h in root_handlers)
+    managed_prod = [
+        h for h in logging.getLogger().handlers if getattr(h, "_norus_managed", False)
+    ]
+    assert len(managed_prod) == 1
+    assert isinstance(managed_prod[0], logging.StreamHandler)
+    assert managed_prod[0].stream is sys.stderr
+    assert isinstance(managed_prod[0].formatter, JsonLogFormatter)
 
+    # Repeated configuration replaces rather than duplicates managed handlers
     configure_logging("INFO", log_format="text", app_env="development")
-    root_handlers_dev = logging.getLogger().handlers
-    assert any(isinstance(h.formatter, ReadableTextFormatter) for h in root_handlers_dev)
+    configure_logging("INFO", log_format="text", app_env="development")
+    managed_dev = [
+        h for h in logging.getLogger().handlers if getattr(h, "_norus_managed", False)
+    ]
+    assert len(managed_dev) == 1
+    assert isinstance(managed_dev[0], logging.StreamHandler)
+    assert managed_dev[0].stream is sys.stderr
+    assert isinstance(managed_dev[0].formatter, ReadableTextFormatter)
+
+
+def test_configure_logging_writes_to_stderr_not_stdout_and_avoids_duplicate_output(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    configure_logging("INFO", log_format="json", app_env="production")
+    configure_logging("INFO", log_format="json", app_env="production")
+
+    managed = [
+        h for h in logging.getLogger().handlers if getattr(h, "_norus_managed", False)
+    ]
+    assert len(managed) == 1
+
+    test_logger = logging.getLogger("norus.cli_regression")
+    test_logger.info(
+        "Operational event postgresql+psycopg://user:SuperSecretDbPw@db.internal:5432/norus "
+        "invite=nbw_pilot_HiddenToken999 auth='Bearer SecretBearerVal'",
+        extra={"token": "SecretExtraToken", "safeField": "ok"},
+    )
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    err_lines = [line for line in captured.err.splitlines() if line.strip()]
+    assert len(err_lines) == 1
+    parsed = json.loads(err_lines[0])
+    assert parsed["level"] == "INFO"
+    assert parsed["safeField"] == "ok"
+    assert parsed["token"] == "[REDACTED]"
+    assert "SuperSecretDbPw" not in captured.err
+    assert "nbw_pilot_HiddenToken999" not in captured.err
+    assert "SecretBearerVal" not in captured.err
+    assert "SecretExtraToken" not in captured.err
+
+
+def test_storage_and_deletion_cli_stdout_is_pure_json_while_logs_go_to_stderr(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from app import maintenance as maintenance_module
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql+psycopg://app:VerySecretDbPassword@localhost:5432/norus_billwise_test",
+    )
+    monkeypatch.setenv("JWT_SECRET_KEY", TEST_JWT_SECRET)
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("COOKIE_SECURE", "false")
+    monkeypatch.setenv("LOG_LEVEL", "INFO")
+
+    class _FakeEngine:
+        def dispose(self) -> None:
+            return None
+
+    class _FakeFactory:
+        def __call__(self) -> object:
+            return nullcontext(object())
+
+    def _fake_reconcile(*args: object, **kwargs: object) -> object:
+        logging.getLogger("app.services.reconciliation_storage_service").info(
+            "Storage reconciliation complete: mode=dry_run scanned=0"
+        )
+        return SimpleNamespace(
+            mode="dry_run",
+            min_age_seconds=3600,
+            scanned_storage_objects=0,
+            scanned_document_rows=0,
+            protected_pending_scan_count=0,
+            protected_pending_deletion_count=0,
+            skipped_within_grace_period_count=0,
+            orphan_storage_count=0,
+            deleted_orphan_count=0,
+            queued_orphan_count=0,
+            failed_orphan_delete_count=0,
+            missing_storage_object_count=0,
+            missing_document_ids=[],
+            orphan_objects=[],
+        )
+
+    def _fake_process_deletions(*args: object, **kwargs: object) -> object:
+        logging.getLogger("app.services.deletion_outbox_service").info(
+            "Processed deletion outbox batch: claimed=0 succeeded=0"
+        )
+        return SimpleNamespace(claimed=0, succeeded=0, retried=0, failed=0)
+
+    def _fake_summary(*args: object, **kwargs: object) -> object:
+        logging.getLogger("app.services.deletion_outbox_service").info(
+            "Fetched deletion outbox summary"
+        )
+        return SimpleNamespace(
+            pending=0, processing=0, succeeded=0, failed=0, overdue_pending=0
+        )
+
+    def _fake_jobs(*args: object, **kwargs: object) -> list[object]:
+        return []
+
+    monkeypatch.setattr(maintenance_module, "create_db_engine", lambda *a, **kw: _FakeEngine())
+    monkeypatch.setattr(maintenance_module, "create_session_factory", lambda _eng: _FakeFactory())
+    monkeypatch.setattr(maintenance_module, "build_document_storage", lambda _s: object())
+    monkeypatch.setattr(maintenance_module, "reconcile_document_storage", _fake_reconcile)
+    monkeypatch.setattr(maintenance_module, "process_deletion_batch", _fake_process_deletions)
+    monkeypatch.setattr(maintenance_module, "get_deletion_outbox_summary", _fake_summary)
+    monkeypatch.setattr(maintenance_module, "list_deletion_jobs", _fake_jobs)
+
+    try:
+        rc1 = maintenance_module.main(["reconcile-storage", "--mode", "dry-run"])
+        assert rc1 == 0
+        cap1 = capsys.readouterr()
+        out1 = json.loads(cap1.out)
+        assert out1["command"] == "reconcile-storage"
+        assert "Storage reconciliation complete" in cap1.err
+        assert "VerySecretDbPassword" not in cap1.out
+        assert "VerySecretDbPassword" not in cap1.err
+
+        rc2 = maintenance_module.main(["process-deletions", "--limit", "5"])
+        assert rc2 == 0
+        cap2 = capsys.readouterr()
+        out2 = json.loads(cap2.out)
+        assert out2["command"] == "process-deletions"
+        assert "Processed deletion outbox batch" in cap2.err
+
+        rc3 = maintenance_module.main(["deletion-status", "--limit", "5"])
+        assert rc3 == 0
+        cap3 = capsys.readouterr()
+        out3 = json.loads(cap3.out)
+        assert out3["command"] == "deletion-status"
+        assert "Fetched deletion outbox summary" in cap3.err
+    finally:
+        get_settings.cache_clear()
+
+
+def test_subprocess_cli_json_stdout_remains_valid_with_info_stderr_logging() -> None:
+    backend_root = str(Path(__file__).resolve().parents[1])
+    child_code = (
+        "import json, logging; "
+        "from app.core.logging import configure_logging; "
+        "configure_logging('INFO', log_format='json', app_env='production'); "
+        "configure_logging('INFO', log_format='json', app_env='production'); "
+        "logging.getLogger('app.services.pilot_invite_service').info("
+        "'Issued pilot invitation id=demo-1 password=SecretCliPassword123'"
+        "); "
+        "print(json.dumps({'command': 'create-pilot-invite', 'status': 'ok'}))"
+    )
+    env = os.environ.copy()
+    env["PYTHONPATH"] = backend_root
+    proc = subprocess.run(
+        [sys.executable, "-c", child_code],
+        cwd=backend_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    parsed_stdout = json.loads(proc.stdout)
+    assert parsed_stdout == {"command": "create-pilot-invite", "status": "ok"}
+    err_lines = [line for line in proc.stderr.splitlines() if line.strip()]
+    assert len(err_lines) == 1
+    parsed_stderr = json.loads(err_lines[0])
+    assert parsed_stderr["level"] == "INFO"
+    assert "SecretCliPassword123" not in proc.stdout
+    assert "SecretCliPassword123" not in proc.stderr
 
 
 def test_request_id_middleware_validates_inbound_header_and_correlates_access_log(

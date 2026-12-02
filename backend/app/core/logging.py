@@ -6,7 +6,7 @@ import logging
 import re
 import sys
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Any, Literal, TextIO
 
 request_id_var: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "norus_request_id", default=None
@@ -208,10 +208,12 @@ def configure_logging(
     *,
     log_format: Literal["text", "json"] = "text",
     app_env: str = "development",
+    stream: TextIO | None = None,
 ) -> None:
-    """Configure application logging with request_id correlation and secret redaction."""
+    """Configure application logging on stderr with request_id correlation and secret redaction."""
     numeric_level = getattr(logging, level.upper(), logging.INFO)
     suppress_traceback = app_env in {"staging", "production"}
+    target_stream = sys.stderr if stream is None else stream
     formatter: logging.Formatter = (
         JsonLogFormatter() if log_format == "json" else ReadableTextFormatter()
     )
@@ -222,13 +224,13 @@ def configure_logging(
     root_logger = logging.getLogger()
     root_logger.setLevel(numeric_level)
 
-    # Preserve pytest's LogCaptureHandler when running under test harnesses
-    stream_handler: logging.Handler | None = None
+    # Replace any previously managed NORUS handler to avoid duplicate emissions while
+    # preserving pytest's LogCaptureHandler under test harnesses.
     for existing in list(root_logger.handlers):
         if getattr(existing, "_norus_managed", False):
             root_logger.removeHandler(existing)
 
-    stream_handler = logging.StreamHandler(sys.stdout)
+    stream_handler = logging.StreamHandler(target_stream)
     setattr(stream_handler, "_norus_managed", True)
     stream_handler.setLevel(numeric_level)
     stream_handler.setFormatter(formatter)

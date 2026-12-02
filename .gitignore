@@ -6,4 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+!backend/.env.example
+!deploy/.env.compose.example
 bun.lock
