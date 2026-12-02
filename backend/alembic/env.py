@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 from logging.config import fileConfig
 
@@ -12,8 +13,14 @@ from app.db.base import Base
 
 config = context.config
 
-if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+if (
+    config.config_file_name is not None
+    and config.attributes.get("configure_logger", True)
+    and not logging.getLogger().handlers
+):
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
+    for _alembic_handler in logging.getLogger().handlers:
+        setattr(_alembic_handler, "_norus_managed", True)
 
 target_metadata = Base.metadata
 

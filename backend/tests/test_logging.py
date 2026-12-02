@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from contextlib import nullcontext
+from logging.config import fileConfig
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -348,3 +349,82 @@ def test_request_id_middleware_validates_inbound_header_and_correlates_access_lo
             assert invalid_json["requestId"] == generated
             assert invalid_json["statusCode"] == 200
             assert invalid_json["durationMs"] == invalid_duration
+
+
+def test_alembic_file_config_with_disable_existing_loggers_false_preserves_app_loggers() -> None:
+    alembic_ini = Path(__file__).resolve().parents[1] / "alembic.ini"
+    logger_names = (
+        "norus.access",
+        "app.services.pilot_invite_service",
+        "app.services.reconciliation_storage_service",
+        "app.services.deletion_outbox_service",
+    )
+    loggers = [logging.getLogger(name) for name in logger_names]
+    previous_disabled = {logger_obj: logger_obj.disabled for logger_obj in loggers}
+    root_logger = logging.getLogger()
+    previous_handlers = list(root_logger.handlers)
+    previous_level = root_logger.level
+    try:
+        for logger_obj in loggers:
+            logger_obj.disabled = False
+        fileConfig(str(alembic_ini), disable_existing_loggers=False)
+        for logger_obj in loggers:
+            assert logger_obj.disabled is False
+    finally:
+        for handler in list(root_logger.handlers):
+            root_logger.removeHandler(handler)
+        for handler in previous_handlers:
+            root_logger.addHandler(handler)
+        root_logger.setLevel(previous_level)
+        for logger_obj, was_disabled in previous_disabled.items():
+            logger_obj.disabled = was_disabled
+
+
+def test_configure_logging_recovers_disabled_app_and_access_loggers_without_duplicates(
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    access_logger = logging.getLogger("norus.access")
+    pilot_logger = logging.getLogger("app.services.pilot_invite_service")
+    reconcile_logger = logging.getLogger("app.services.reconciliation_storage_service")
+    deletion_logger = logging.getLogger("app.services.deletion_outbox_service")
+
+    # Simulate external logging configuration disabling pre-existing loggers
+    for logger_obj in (access_logger, pilot_logger, reconcile_logger, deletion_logger):
+        logger_obj.disabled = True
+
+    configure_logging("INFO", log_format="json", app_env="production")
+    configure_logging("INFO", log_format="json", app_env="production")
+
+    for logger_obj in (access_logger, pilot_logger, reconcile_logger, deletion_logger):
+        assert logger_obj.disabled is False
+
+    managed = [
+        h for h in logging.getLogger().handlers if getattr(h, "_norus_managed", False)
+    ]
+    assert len(managed) == 1
+
+    with caplog.at_level(logging.INFO, logger="norus.access"):
+        caplog.clear()
+        pilot_logger.info("Issued pilot invitation id=reg-1 password=SecretRegressionPw")
+        token = set_request_id("req_regression1234")
+        try:
+            access_logger.info(
+                "HTTP request completed",
+                extra={"method": "GET", "path": "/api/v1/health", "statusCode": 200},
+            )
+        finally:
+            reset_request_id(token)
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    err_lines = [json.loads(line) for line in captured.err.splitlines() if line.strip()]
+    assert len(err_lines) == 2
+    assert err_lines[0]["logger"] == "app.services.pilot_invite_service"
+    assert "SecretRegressionPw" not in captured.err
+    assert err_lines[1]["logger"] == "norus.access"
+    assert err_lines[1]["requestId"] == "req_regression1234"
+
+    access_records = [rec for rec in caplog.records if rec.name == "norus.access"]
+    assert len(access_records) == 1
+    assert getattr(access_records[0], "request_id", None) == "req_regression1234"

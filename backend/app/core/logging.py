@@ -203,6 +203,18 @@ class ReadableTextFormatter(logging.Formatter):
         return base
 
 
+def _reenable_application_loggers() -> None:
+    """Ensure NORUS application and access loggers remain enabled if external config ran."""
+    for logger_name, logger_obj in list(logging.Logger.manager.loggerDict.items()):
+        if isinstance(logger_obj, logging.Logger) and (
+            logger_name == "app"
+            or logger_name.startswith("app.")
+            or logger_name == "norus"
+            or logger_name.startswith("norus.")
+        ):
+            logger_obj.disabled = False
+
+
 def configure_logging(
     level: str = "INFO",
     *,
@@ -220,6 +232,8 @@ def configure_logging(
     redacting_filter = RedactingContextFilter(
         suppress_exc_traceback=suppress_traceback
     )
+
+    _reenable_application_loggers()
 
     root_logger = logging.getLogger()
     root_logger.setLevel(numeric_level)
