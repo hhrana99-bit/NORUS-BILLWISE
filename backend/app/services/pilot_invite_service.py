@@ -224,8 +224,10 @@ def lock_and_validate_pilot_invite(
             message="Pilot invitation is bound to a different email address.",
         )
 
-    if invite.allowed_organization_name and organization_name:
-        if organization_name.strip().lower() != invite.allowed_organization_name.strip().lower():
+    allowed_org = (invite.allowed_organization_name or "").strip()
+    if allowed_org:
+        supplied_org = (organization_name or "").strip()
+        if not supplied_org or supplied_org.lower() != allowed_org.lower():
             raise AppError(
                 status_code=status.HTTP_403_FORBIDDEN,
                 code="INVALID_PILOT_INVITE",

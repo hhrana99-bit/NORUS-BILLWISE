@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.maintenance import main as maintenance_main
 from app.models.tenancy import Organization, PilotInvitation, User, Workspace, utc_now
 from app.services.pilot_invite_service import create_pilot_invitation, revoke_pilot_invitations
@@ -101,6 +101,41 @@ def test_pilot_invite_valid_single_use_and_rejection_states(
     assert wrong_email_resp.status_code == 403
     assert wrong_email_resp.json()["error"]["code"] == "INVALID_PILOT_INVITE"
 
+    # Missing organization name rejected cleanly for org-restricted invite
+    missing_org_resp = client.post(
+        "/api/v1/auth/register",
+        headers={"Origin": "http://localhost:3000"},
+        json={
+            "email": invited_email,
+            "password": "StrongPractice!2026",
+            "fullName": "Right Email Missing Org",
+            "pilotInviteToken": raw_token,
+        },
+    )
+    assert missing_org_resp.status_code == 403
+    assert missing_org_resp.json()["error"]["code"] == "INVALID_PILOT_INVITE"
+    assert allowed_org not in missing_org_resp.text
+    assert raw_token not in missing_org_resp.text
+    assert db_session.scalar(select(User).where(func.lower(User.email) == invited_email)) is None
+
+    # Blank organization name rejected cleanly for org-restricted invite
+    blank_org_resp = client.post(
+        "/api/v1/auth/register",
+        headers={"Origin": "http://localhost:3000"},
+        json={
+            "email": invited_email,
+            "password": "StrongPractice!2026",
+            "fullName": "Right Email Blank Org",
+            "organizationName": "   ",
+            "pilotInviteToken": raw_token,
+        },
+    )
+    assert blank_org_resp.status_code == 403
+    assert blank_org_resp.json()["error"]["code"] == "INVALID_PILOT_INVITE"
+    assert allowed_org not in blank_org_resp.text
+    assert raw_token not in blank_org_resp.text
+    assert db_session.scalar(select(User).where(func.lower(User.email) == invited_email)) is None
+
     # Mismatched organization name rejected cleanly
     wrong_org_resp = client.post(
         "/api/v1/auth/register",
@@ -115,9 +150,18 @@ def test_pilot_invite_valid_single_use_and_rejection_states(
     )
     assert wrong_org_resp.status_code == 403
     assert wrong_org_resp.json()["error"]["code"] == "INVALID_PILOT_INVITE"
+    assert allowed_org not in wrong_org_resp.text
+    assert raw_token not in wrong_org_resp.text
     assert db_session.scalar(select(User).where(func.lower(User.email) == invited_email)) is None
 
-    # Valid registration consumes invite atomically
+    # Invite remains unused after all invalid attempts
+    db_session.expire_all()
+    still_unused = db_session.get(PilotInvitation, invite.id)
+    assert still_unused is not None
+    assert still_unused.used_at is None
+    assert still_unused.used_by_user_id is None
+
+    # Valid registration consumes invite atomically (case-insensitive org match)
     ok_resp = client.post(
         "/api/v1/auth/register",
         headers={"Origin": "http://localhost:3000"},
@@ -125,7 +169,7 @@ def test_pilot_invite_valid_single_use_and_rejection_states(
             "email": invited_email.upper(),
             "password": "StrongPractice!2026",
             "fullName": "CA Pilot Partner",
-            "organizationName": allowed_org,
+            "organizationName": f"  {allowed_org.lower()}  ",
             "pilotInviteToken": raw_token,
         },
     )
@@ -255,6 +299,60 @@ def test_concurrent_pilot_invite_registration_only_succeeds_once(
     assert len(workspaces) == 1
 
 
+def test_unrestricted_pilot_invite_allows_omitted_or_custom_organization_name(
+    make_client: Callable[..., TestClient],
+    pg_test_url: str,
+    db_session: Session,
+) -> None:
+    client = make_client(custom_settings=_invite_only_settings(pg_test_url))
+    uid = uuid.uuid4().hex[:10]
+
+    # 1. Unrestricted invite works with organizationName omitted
+    no_org_email = f"unrestricted.noorg.{uid}@example.invalid"
+    _, no_org_token = create_pilot_invitation(
+        db_session,
+        invited_email=no_org_email,
+        issued_by="pilot-admin",
+        allowed_organization_name=None,
+        expires_hours=24,
+    )
+    res_no_org = client.post(
+        "/api/v1/auth/register",
+        headers={"Origin": "http://localhost:3000"},
+        json={
+            "email": no_org_email,
+            "password": "StrongPractice!2026",
+            "fullName": "Invited Collaborator",
+            "pilotInviteToken": no_org_token,
+        },
+    )
+    assert res_no_org.status_code == 201
+    assert res_no_org.json()["organization"] is None
+
+    # 2. Unrestricted invite works with custom organizationName
+    with_org_email = f"unrestricted.withorg.{uid}@example.invalid"
+    _, with_org_token = create_pilot_invitation(
+        db_session,
+        invited_email=with_org_email,
+        issued_by="pilot-admin",
+        allowed_organization_name=None,
+        expires_hours=24,
+    )
+    res_with_org = client.post(
+        "/api/v1/auth/register",
+        headers={"Origin": "http://localhost:3000"},
+        json={
+            "email": with_org_email,
+            "password": "StrongPractice!2026",
+            "fullName": "Invited Firm Founder",
+            "organizationName": f"Custom Pilot Org {uid}",
+            "pilotInviteToken": with_org_token,
+        },
+    )
+    assert res_with_org.status_code == 201
+    assert res_with_org.json()["organization"]["name"] == f"Custom Pilot Org {uid}"
+
+
 def test_maintenance_cli_pilot_invite_lifecycle(
     pg_test_url: str,
     monkeypatch: pytest.MonkeyPatch,
@@ -263,37 +361,44 @@ def test_maintenance_cli_pilot_invite_lifecycle(
     uid = uuid.uuid4().hex[:10]
     email = f"cli.pilot.{uid}@example.invalid"
 
-    monkeypatch.setenv("DATABASE_URL", pg_test_url)
-    monkeypatch.setenv("JWT_SECRET_KEY", TEST_JWT_SECRET)
-    monkeypatch.setenv("APP_ENV", "test")
-    monkeypatch.setenv("COOKIE_SECURE", "false")
+    get_settings.cache_clear()
+    try:
+        monkeypatch.setenv("DATABASE_URL", pg_test_url)
+        monkeypatch.setenv("JWT_SECRET_KEY", TEST_JWT_SECRET)
+        monkeypatch.setenv("APP_ENV", "test")
+        monkeypatch.setenv("COOKIE_SECURE", "false")
 
-    rc_create = maintenance_main(
-        [
-            "create-pilot-invite",
-            "--email",
-            email,
-            "--organization-name",
-            f"CLI Practice {uid}",
-            "--issued-by",
-            "ci-operator",
-            "--expires-hours",
-            "12",
-        ]
-    )
-    assert rc_create == 0
-    created_payload = json.loads(capsys.readouterr().out)
-    assert created_payload["invitedEmail"] == email
-    assert created_payload["token"].startswith("nbw_pilot_")
+        rc_create = maintenance_main(
+            [
+                "create-pilot-invite",
+                "--email",
+                email,
+                "--organization-name",
+                f"CLI Practice {uid}",
+                "--issued-by",
+                "ci-operator",
+                "--expires-hours",
+                "12",
+            ]
+        )
+        assert rc_create == 0
+        created_payload = json.loads(capsys.readouterr().out)
+        assert created_payload["invitedEmail"] == email
+        assert created_payload["token"].startswith("nbw_pilot_")
 
-    rc_list = maintenance_main(["list-pilot-invites"])
-    assert rc_list == 0
-    list_out = capsys.readouterr().out
-    assert created_payload["token"] not in list_out
-    list_payload = json.loads(list_out)
-    assert any(item["id"] == created_payload["id"] and item["status"] == "ACTIVE" for item in list_payload["items"])
+        rc_list = maintenance_main(["list-pilot-invites"])
+        assert rc_list == 0
+        list_out = capsys.readouterr().out
+        assert created_payload["token"] not in list_out
+        list_payload = json.loads(list_out)
+        assert any(
+            item["id"] == created_payload["id"] and item["status"] == "ACTIVE"
+            for item in list_payload["items"]
+        )
 
-    rc_revoke = maintenance_main(["revoke-pilot-invite", "--id", created_payload["id"]])
-    assert rc_revoke == 0
-    revoke_payload = json.loads(capsys.readouterr().out)
-    assert revoke_payload["revokedCount"] == 1
+        rc_revoke = maintenance_main(["revoke-pilot-invite", "--id", created_payload["id"]])
+        assert rc_revoke == 0
+        revoke_payload = json.loads(capsys.readouterr().out)
+        assert revoke_payload["revokedCount"] == 1
+    finally:
+        get_settings.cache_clear()

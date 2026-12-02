@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
@@ -43,34 +45,42 @@ def test_redact_sensitive_text_scrubs_credentials_tokens_cookies_and_jwts() -> N
 
 
 def test_json_log_formatter_emits_request_id_and_suppresses_tracebacks_in_production() -> None:
-    formatter = JsonLogFormatter(include_traceback=False)
-    redacting_filter = RedactingContextFilter()
+    formatter = JsonLogFormatter()
+    text_formatter = ReadableTextFormatter()
+    redacting_filter = RedactingContextFilter(suppress_exc_traceback=True)
+    test_logger = logging.getLogger("norus.test")
 
     token = set_request_id("req_testcorr123456")
     try:
         try:
             raise RuntimeError("boom password=TopSecretValue!")
         except RuntimeError:
-            record = logging.LogRecord(
+            record = test_logger.makeRecord(
                 name="norus.test",
                 level=logging.ERROR,
-                pathname=__file__,
-                lineno=45,
+                fn=__file__,
+                lno=54,
                 msg="Operation failed for postgresql+psycopg://u:secretpass@host:5432/db",
                 args=(),
-                exc_info=__import__("sys").exc_info(),
+                exc_info=sys.exc_info(),
+                extra={
+                    "token": "should-be-redacted",
+                    "nested": {"storageKey": "orgs/1/workspaces/2/doc.pdf"},
+                    "safeKey": "visible",
+                },
             )
-            record.extra_fields = {
-                "token": "should-be-redacted",
-                "nested": {"storageKey": "orgs/1/workspaces/2/doc.pdf"},
-                "safeKey": "visible",
-            }
             assert redacting_filter.filter(record) is True
+            assert record.exc_info is None
+            assert record.exc_text is None
             line = formatter.format(record)
+            text_line = text_formatter.format(record)
     finally:
         reset_request_id(token)
 
     assert get_current_request_id() is None
+    assert "TopSecretValue" not in text_line
+    assert "Traceback" not in text_line
+
     parsed = json.loads(line)
     assert parsed["level"] == "ERROR"
     assert parsed["logger"] == "norus.test"
@@ -81,9 +91,9 @@ def test_json_log_formatter_emits_request_id_and_suppresses_tracebacks_in_produc
     assert "TopSecretValue" not in line
     assert "should-be-redacted" not in line
     assert "orgs/1/workspaces/2/doc.pdf" not in line
-    assert parsed["extra"]["token"] == "[REDACTED]"
-    assert parsed["extra"]["nested"]["storageKey"] == "[REDACTED]"
-    assert parsed["extra"]["safeKey"] == "visible"
+    assert parsed["token"] == "[REDACTED]"
+    assert parsed["nested"]["storageKey"] == "[REDACTED]"
+    assert parsed["safeKey"] == "visible"
 
 
 def test_configure_logging_chooses_json_in_production_and_readable_text_in_dev() -> None:
@@ -97,7 +107,7 @@ def test_configure_logging_chooses_json_in_production_and_readable_text_in_dev()
 
 
 def test_request_id_middleware_validates_inbound_header_and_correlates_access_log(
-    caplog: object,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     prod_settings = Settings(
         _env_file=None,
@@ -107,20 +117,55 @@ def test_request_id_middleware_validates_inbound_header_and_correlates_access_lo
         cookie_secure=True,
     )
     app = create_app(prod_settings)
-    with TestClient(app) as test_client:
-        valid_id = "proxy-req-1234567890"
-        res_valid = test_client.get(
-            "/api/v1/health",
-            headers={"X-Request-ID": valid_id},
-        )
-        assert res_valid.status_code == 200
-        assert res_valid.headers["X-Request-ID"] == valid_id
+    formatter = JsonLogFormatter()
 
-        res_invalid = test_client.get(
-            "/api/v1/health",
-            headers={"X-Request-ID": "bad\nheader value"},
-        )
-        assert res_invalid.status_code == 200
-        generated = res_invalid.headers["X-Request-ID"]
-        assert generated.startswith("req_")
-        assert len(generated) == 20
+    with TestClient(app) as test_client:
+        with caplog.at_level(logging.INFO, logger="norus.access"):
+            caplog.clear()
+            valid_id = "proxy-req-1234567890"
+            res_valid = test_client.get(
+                "/api/v1/health",
+                headers={"X-Request-ID": valid_id},
+            )
+            assert res_valid.status_code == 200
+            assert res_valid.headers["X-Request-ID"] == valid_id
+
+            valid_access_records = [
+                rec for rec in caplog.records if rec.name == "norus.access"
+            ]
+            assert len(valid_access_records) == 1
+            valid_rec = valid_access_records[0]
+            assert getattr(valid_rec, "request_id", None) == valid_id
+            assert getattr(valid_rec, "statusCode", None) == 200
+            valid_duration = getattr(valid_rec, "durationMs", None)
+            assert isinstance(valid_duration, (int, float)) and valid_duration >= 0
+
+            valid_json = json.loads(formatter.format(valid_rec))
+            assert valid_json["requestId"] == valid_id
+            assert valid_json["statusCode"] == 200
+            assert valid_json["durationMs"] == valid_duration
+
+            caplog.clear()
+            res_invalid = test_client.get(
+                "/api/v1/health",
+                headers={"X-Request-ID": "bad\nheader value"},
+            )
+            assert res_invalid.status_code == 200
+            generated = res_invalid.headers["X-Request-ID"]
+            assert generated.startswith("req_")
+            assert len(generated) == 20
+
+            invalid_access_records = [
+                rec for rec in caplog.records if rec.name == "norus.access"
+            ]
+            assert len(invalid_access_records) == 1
+            invalid_rec = invalid_access_records[0]
+            assert getattr(invalid_rec, "request_id", None) == generated
+            assert getattr(invalid_rec, "statusCode", None) == 200
+            invalid_duration = getattr(invalid_rec, "durationMs", None)
+            assert isinstance(invalid_duration, (int, float)) and invalid_duration >= 0
+
+            invalid_json = json.loads(formatter.format(invalid_rec))
+            assert invalid_json["requestId"] == generated
+            assert invalid_json["statusCode"] == 200
+            assert invalid_json["durationMs"] == invalid_duration

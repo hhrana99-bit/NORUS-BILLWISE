@@ -1,7 +1,7 @@
 # STATUS — Project Progress
 
-**Current Milestone:** Task 004 — Production Infrastructure Foundation, Secure Pilot Access Gate & Live Integration Verification (on `05ef8b257c56422dd3df16e5ed98e950ce781587` baseline)
-**Status:** Local implementation of Task 004 deliverables complete (containerization, Nginx proxy + TLS boundary docs, DB engine/SSL hardening, Vite `VITE_DEMO_MODE` build blocker, invite-only pilot registration gate + migration `0005`, structured JSON logging & redaction, dependency `/ready` checks for PostgreSQL/ClamAV/storage, honest copy cleanup, unit tests, live Compose integration script `deploy/integration/verify_stack.py`, and CI updates). Production deployment remains **NOT AUTHORIZED** pending CI verification, Docker Compose live-stack execution, TLS/managed secrets, and PostgreSQL backup/PITR provisioning.
+**Current Milestone:** Task 004.2 — Security & CI Blocker Corrections on Task 004 (on `05ef8b257c56422dd3df16e5ed98e950ce781587` baseline)
+**Status:** Local Task 004 + Task 004.2 corrective changes complete (containerization, Nginx proxy + TLS boundary docs, DB engine/SSL hardening, Vite `VITE_DEMO_MODE` build blocker, invite-only pilot registration gate + migration `0005` with strict `allowed_organization_name` enforcement, structured JSON logging & redaction, dependency `/ready` checks, honest copy cleanup, aligned logging/pilot/CLI tests, `worker` healthcheck override, spurious `bun.lock` removal, live Compose integration script `deploy/integration/verify_stack.py`, and CI updates). Production deployment remains **NOT AUTHORIZED** pending CI verification, Docker Compose live-stack execution, TLS/managed secrets, and PostgreSQL backup/PITR provisioning.
 
 ---
 
@@ -37,6 +37,6 @@
 
 ## Verification & Readiness Boundary
 
-- **Executed & Verified Locally (Container):** `npm run lint`, `npm test` (`tests/*.test.ts`), `npm run build`, real `VITE_DEMO_MODE=true npm run build` hard failure check, and `python3 -m compileall -q backend/app backend/alembic backend/tests deploy/integration`.
-- **Blocked Locally (Absent in AI Studio Container):** `pytest` execution (no `pip`/`pytest`/backend packages), live PostgreSQL 16 migrations (`0005_pilot_invitations`), and Docker Compose live-stack execution (`docker`, `clamd`, `minio`, `postgres` daemon unavailable in container).
-- **Still Required Before Real Customer Pilot / Production:** Publish to feature branch & confirm GitHub Actions CI green, run `bash deploy/integration/run-compose-e2e.sh` on a Docker host with live ClamAV + MinIO + PostgreSQL 16, provision TLS 1.2+ ingress & managed secrets, configure automated PostgreSQL backups + tested PITR restore drills, add monitoring/alerting, and add email verification/password-reset recovery.
+- **Executed Locally (Container):** `npm run lint`, `npm test` (`tests/*.test.ts`, 25/25), `npm run build`, real `VITE_DEMO_MODE=true npm run build` hard failure check, Python syntax compilation (`compileall` / `py_compile`), and standalone `app.core.logging` formatting/redaction checks.
+- **NOT RUN Locally (Blocked in AI Studio Container):** `pytest` backend suite (`pytest`, `fastapi`, `sqlalchemy`, `pydantic`, `alembic`, `boto3` not installed in container), live PostgreSQL 16 migrations (`0005_pilot_invitations`), and Docker Compose live-stack execution (`docker`, `clamd`, `minio`, `postgres` daemon unavailable in container).
+- **Still Required Before Real Customer Pilot / Production:** Publish to a feature branch & confirm GitHub Actions CI green, run `bash deploy/integration/run-compose-e2e.sh` on a Docker host with live ClamAV + MinIO + PostgreSQL 16, provision TLS 1.2+ ingress & managed secrets, configure automated PostgreSQL backups + tested PITR restore drills, add monitoring/alerting, and add email verification/password-reset recovery.
