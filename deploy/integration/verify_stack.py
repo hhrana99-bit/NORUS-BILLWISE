@@ -304,11 +304,31 @@ def run_verification(
     assert status == 200, f"Invoice verify failed ({status}): {verify_raw.decode('utf-8', 'replace')}"
     assert json.loads(verify_raw)["status"] == "VERIFIED"
 
-    status, _, csv_raw = client.request(
+    # Unauthenticated and foreign-workspace CSV export requests must fail closed
+    unauth_client = _SessionHttpClient(base_url)
+    unauth_status, _, unauth_raw = unauth_client.request(
         "GET",
-        f"/api/v1/workspaces/{workspace_id}/invoices/export.csv",
+        f"/api/v1/workspaces/{workspace_id}/reports/export.csv",
     )
-    assert status == 200, f"CSV export failed ({status})"
+    assert unauth_status == 401, f"Expected 401 for unauthenticated CSV export, got {unauth_status}"
+    assert json.loads(unauth_raw)["error"]["code"] == "UNAUTHORIZED"
+
+    foreign_status, _, foreign_raw = client.request(
+        "GET",
+        f"/api/v1/workspaces/{uuid.uuid4()}/reports/export.csv",
+    )
+    assert foreign_status == 404, f"Expected 404 for foreign workspace CSV export, got {foreign_status}"
+    assert json.loads(foreign_raw)["error"]["code"] == "WORKSPACE_NOT_FOUND"
+
+    status, headers, csv_raw = client.request(
+        "GET",
+        f"/api/v1/workspaces/{workspace_id}/reports/export.csv",
+    )
+    assert status == 200, f"CSV export failed ({status}): {csv_raw.decode('utf-8', 'replace')}"
+    assert headers.get("content-type", "").startswith("text/csv"), headers
+    assert "attachment;" in headers.get("content-disposition", ""), headers
+    assert headers.get("x-content-type-options") == "nosniff", headers
+    assert "no-store" in headers.get("cache-control", ""), headers
     assert f"SYN-{uid.upper()}".encode("utf-8") in csv_raw
 
     # 7. Confirm live clamd service rejects standard EICAR signature
