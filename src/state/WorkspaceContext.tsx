@@ -15,6 +15,7 @@ import {
 import {
   apiClient,
   formatApiErrorMessage,
+  type ChangePasswordResponseDto,
   type FlagInvoicePayload,
   type InvoiceCreatePayload,
   type RegisterApiPayload,
@@ -255,6 +256,11 @@ interface WorkspaceContextValue {
   login: (email: string, password: string) => Promise<void>;
   register: (payload: RegisterApiPayload) => Promise<void>;
   logout: () => Promise<void>;
+  logoutAll: () => Promise<void>;
+  changePasswordAction: (
+    currentPassword: string,
+    newPassword: string
+  ) => Promise<ChangePasswordResponseDto>;
   switchWorkspace: (workspaceId: string) => void;
 
   activeRoute: AppRoute;
@@ -878,6 +884,37 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }, [clearSessionState, isDemoMode]);
 
+  const logoutAll = useCallback(async () => {
+    if (isDemoMode) {
+      throw new Error(DEMO_MODE_DISABLED_ACTION_MESSAGE);
+    }
+    setMutationInFlight(true);
+    try {
+      await apiClient.logoutAll();
+    } finally {
+      clearSessionState('Signed out from all active sessions.');
+      setMutationInFlight(false);
+    }
+  }, [clearSessionState, isDemoMode]);
+
+  const changePasswordAction = useCallback(
+    async (
+      currentPassword: string,
+      newPassword: string
+    ): Promise<ChangePasswordResponseDto> => {
+      if (isDemoMode) {
+        throw new Error(DEMO_MODE_DISABLED_ACTION_MESSAGE);
+      }
+      setMutationInFlight(true);
+      try {
+        return await apiClient.changePassword(currentPassword, newPassword);
+      } finally {
+        setMutationInFlight(false);
+      }
+    },
+    [isDemoMode]
+  );
+
   const performWorkspaceSwitch = useCallback(
     (nextWorkspaceId: string) => {
       if (nextWorkspaceId === activeWorkspaceId) return;
@@ -1458,6 +1495,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       login,
       register,
       logout,
+      logoutAll,
+      changePasswordAction,
       switchWorkspace,
       activeRoute,
       navigate,
@@ -1525,6 +1564,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       login,
       register,
       logout,
+      logoutAll,
+      changePasswordAction,
       switchWorkspace,
       activeRoute,
       navigate,

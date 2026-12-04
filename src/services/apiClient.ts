@@ -81,6 +81,28 @@ export interface MeResponseDto {
   workspaces: WorkspaceMembershipSummary[];
 }
 
+export interface ChangePasswordResponseDto {
+  changed: boolean;
+  revokedOtherSessions: number;
+  sessionExpiresAt: string;
+}
+
+export interface WorkspaceMembershipDto {
+  id: string;
+  workspaceId: string;
+  userId: string;
+  email: string;
+  fullName: string;
+  role: WorkspaceRole;
+  status: 'ACTIVE' | 'SUSPENDED';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceMembershipListResponseDto {
+  items: WorkspaceMembershipDto[];
+}
+
 export interface WorkspaceDetailDto {
   id: string;
   organizationId: string;
@@ -700,6 +722,23 @@ export class ApiClient {
     });
   }
 
+  logoutAll(): Promise<void> {
+    return this.requestJson<void>('/auth/logout-all', {
+      method: 'POST',
+      skipAuthRefresh: true,
+    });
+  }
+
+  changePassword(
+    currentPassword: string,
+    newPassword: string
+  ): Promise<ChangePasswordResponseDto> {
+    return this.requestJson<ChangePasswordResponseDto>('/auth/change-password', {
+      method: 'POST',
+      body: { currentPassword, newPassword },
+    });
+  }
+
   getMe(signal?: AbortSignal): Promise<MeResponseDto> {
     return this.requestJson<MeResponseDto>('/auth/me', { signal });
   }
@@ -733,6 +772,55 @@ export class ApiClient {
       {
         method: 'PATCH',
         body: payload,
+      }
+    );
+  }
+
+  listWorkspaceMemberships(
+    workspaceId: string,
+    signal?: AbortSignal
+  ): Promise<WorkspaceMembershipListResponseDto> {
+    return this.requestJson<WorkspaceMembershipListResponseDto>(
+      `/workspaces/${workspaceId}/memberships`,
+      { signal }
+    );
+  }
+
+  addWorkspaceMembership(
+    workspaceId: string,
+    payload: { email: string; role: WorkspaceRole }
+  ): Promise<WorkspaceMembershipDto> {
+    return this.requestJson<WorkspaceMembershipDto>(
+      `/workspaces/${workspaceId}/memberships`,
+      {
+        method: 'POST',
+        body: payload,
+      }
+    );
+  }
+
+  updateWorkspaceMembership(
+    workspaceId: string,
+    membershipId: string,
+    payload: { role?: WorkspaceRole; status?: 'ACTIVE' | 'SUSPENDED' }
+  ): Promise<WorkspaceMembershipDto> {
+    return this.requestJson<WorkspaceMembershipDto>(
+      `/workspaces/${workspaceId}/memberships/${membershipId}`,
+      {
+        method: 'PATCH',
+        body: payload,
+      }
+    );
+  }
+
+  removeWorkspaceMembership(
+    workspaceId: string,
+    membershipId: string
+  ): Promise<void> {
+    return this.requestJson<void>(
+      `/workspaces/${workspaceId}/memberships/${membershipId}`,
+      {
+        method: 'DELETE',
       }
     );
   }

@@ -415,3 +415,61 @@ def test_settings_hardens_database_pool_ssl_logging_and_pilot_registration_modes
         )
 
 
+def test_settings_rejects_hyphenated_sample_secrets_broad_proxies_and_unencrypted_prod_s3() -> None:
+    with pytest.raises(ValidationError, match="placeholder"):
+        Settings(
+            _env_file=None,
+            app_env="staging",
+            database_url="postgresql+psycopg://postgres:realpass@db.internal:5432/norus_billwise",
+            jwt_secret_key="local-compose-jwt-signing-key-at-least-32-chars-change-me",
+            cookie_secure=True,
+        )
+
+    with pytest.raises(ValidationError, match="placeholder"):
+        Settings(
+            _env_file=None,
+            app_env="production",
+            database_url="postgresql+psycopg://postgres:realpass@db.internal:5432/norus_billwise",
+            jwt_secret_key=VALID_SECRET,
+            cookie_secure=True,
+            document_storage_backend="s3",
+            s3_bucket="norus-prod-docs",
+            s3_access_key_id="local-minio-access-key",
+            s3_secret_access_key="actual-non-placeholder-secret-key",
+        )
+
+    for broad_cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fd00::/8"):
+        with pytest.raises(ValidationError, match="TRUSTED_PROXIES"):
+            Settings(
+                _env_file=None,
+                app_env="production",
+                database_url="postgresql+psycopg://postgres:realpass@db.internal:5432/norus_billwise",
+                jwt_secret_key=VALID_SECRET,
+                cookie_secure=True,
+                trusted_proxies=[broad_cidr],
+            )
+
+    narrow_proxy = Settings(
+        _env_file=None,
+        app_env="production",
+        database_url="postgresql+psycopg://postgres:realpass@db.internal:5432/norus_billwise",
+        jwt_secret_key=VALID_SECRET,
+        cookie_secure=True,
+        trusted_proxies=["10.20.1.0/24", "10.20.2.15"],
+    )
+    assert narrow_proxy.trusted_proxies == ["10.20.1.0/24", "10.20.2.15/32"]
+
+    with pytest.raises(ValidationError, match="S3_SERVER_SIDE_ENCRYPTION"):
+        Settings(
+            _env_file=None,
+            app_env="production",
+            database_url="postgresql+psycopg://postgres:realpass@db.internal:5432/norus_billwise",
+            jwt_secret_key=VALID_SECRET,
+            cookie_secure=True,
+            document_storage_backend="s3",
+            s3_bucket="norus-prod-docs",
+            s3_server_side_encryption="none",
+        )
+
+
+

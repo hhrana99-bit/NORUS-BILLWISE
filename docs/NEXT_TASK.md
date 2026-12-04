@@ -1,26 +1,21 @@
-# NEXT_TASK — Exact Next Recommended Development Task
+# NEXT_TASK — Post-Release-Candidate Verification & Production Provisioning (Track 005)
 
-## Baseline & Checkpoint (`e8a95a49` CI #41 FAILED → Task 004.7A & 004.7B Local Repair Complete)
+## Immediate Publication & Verification Actions (Before Pilot Onboarding)
 
-- **CI #38 (`05ef8b257c56422dd3df16e5ed98e950ce781587`):** `PASS` (`verify-frontend` + `verify-backend` green).
-- **CI #39 / #40 (`87e632a9`, `82c6a7b8`):** `verify-frontend` `PASS`, `verify-backend` `FAIL` in Step 9 (`pytest -v -ra`) due to `StreamHandler(sys.stdout)` contaminating CLI JSON `stdout`, plus `.gitignore` excluding `deploy/.env.compose.example`.
-- **CI #41 (`e8a95a4944261e7035dc4b79d963cf5d20e4c5f0`):** `verify-frontend` `PASS`; `verify-backend` `177 passed, 3 failed` due to `backend/alembic/env.py` calling `fileConfig(..., disable_existing_loggers=True)` during `test_migrations.py`, plus `deploy/.env.compose.example` remaining absent on remote `main`.
-- **Task 004.7A + Task 004.7B (Completed in Workspace, Awaiting Approval & GitHub CI Verification):**
-  - **Task 004.7A:** Guarded `fileConfig(..., disable_existing_loggers=False)` in `backend/alembic/env.py`, added `_reenable_application_loggers()` in `backend/app/core/logging.py`, added `_isolate_root_logging_state` autouse fixture in `backend/tests/conftest.py`, and added regression tests in `backend/tests/test_logging.py`.
-  - **Task 004.7B:** Fixed `deploy/integration/verify_stack.py` CSV export route to `/api/v1/workspaces/{workspace_id}/reports/export.csv` with unauthenticated `401`, foreign-workspace `404`, and CSV security header assertions; verified `deploy/.env.compose.example` placeholders and `.gitignore` tracking exceptions; completed Docker Compose safety review (noting local HTTP-only boundary, `TRUSTED_PROXIES` RFC1918 scope, and `change-me` hyphen vs `CHANGE_ME` underscore config check).
-
----
-
-## Immediate Verification Before Pilot Go-Live
-
-1. **Publish Task 004.7A + 004.7B Repair & Verify GitHub Actions CI Passes:** Upon explicit approval, synchronize the updated workspace (including `deploy/.env.compose.example`) and confirm both `verify-frontend` (including Vite demo build blocker test) and `verify-backend` (`0005_pilot_invitations`, `test_logging.py`, `test_pilot_registration.py`, `test_storage_lifecycle.py`, `test_health_and_app.py`, `test_config.py`, all 182+ tests) pass cleanly on GitHub Actions.
-2. **Execute Live Compose Integration Suite on a Docker Host:** Run `bash deploy/integration/run-compose-e2e.sh` against real `postgres:16`, `clamd`, and `minio` containers and confirm zero errors using synthetic files only.
+1. **Synchronize Workspace & Include `deploy/.env.compose.example`:**
+   - Synchronize workspace changes to `https://github.com/hhrana99-bit/NORUS-BILLWISE` (`main`).
+   - Verify `git ls-files deploy/.env.compose.example deploy/env.staging.example deploy/env.production.example` shows all three templates tracked on `main` (if AI Studio sync skips dotfile `deploy/.env.compose.example`, add it explicitly with `git add deploy/.env.compose.example` from a local clone).
+2. **Confirm GitHub Actions CI Green on Release Candidate Commit:**
+   - Verify both `verify-frontend` (`npm run lint`, `npm test`, `npm run build`, `VITE_DEMO_MODE=true` hard fail) and `verify-backend` (`alembic upgrade head`, `pytest -v -ra` including new `test_config.py` and `test_change_password_*` tests) pass on `main`.
+3. **Execute Live Docker Compose Integration Suite (`deploy/integration/run-compose-e2e.sh`):**
+   - Run on a Linux/macOS host with Docker + Compose against live `postgres:16`, `clamd`, and `minio` using synthetic files only, confirming `/api/v1/ready` (`200`), `ops-health-summary` (`0`), PDF streaming, human sign-off, CSV export, and EICAR malware rejection.
 
 ---
 
-## Next Implementation Task (Task 005 — Pilot Operational Hardening & Backup/TLS Readiness)
+## Track 005 — External Cloud Infrastructure & Deferred Feature Scope
 
-1. **Cloud TLS Ingress, Secrets & Managed Database Provisioning:** Provision HTTPS TLS 1.2+ termination in front of Nginx (`COOKIE_SECURE=true`, `HSTS`, `DB_SSL_MODE=require|verify-full`, KMS/SSE-S3 encryption, and secret manager injection — never `.env` files in production hosts).
-2. **PostgreSQL Automated Backups, PITR Restore Drill & Monitoring:** Configure automated daily snapshots + WAL archiving, document and execute a tested restore drill, and wire external log/readiness alerting + quarantined/failed-scan notifications.
-3. **Auth Recovery & Workspace Quotas:** Implement email verification (`users.email_verified_at`), password-reset token lifecycle, workspace storage quotas, and DBA `SELECT`/`INSERT`-only role guidance on `review_actions` and `audit_events`.
-4. **Post-Pilot (OCR & Candidate Extraction):** Add asynchronous OCR/AI field-candidate extraction workers linked to document page/bounding-box source evidence while keeping mandatory human sign-off (`requireHumanReview = true`) strictly enforced.
+1. **Cloud TLS 1.2+ Ingress & Secret Manager Integration:** Deploy behind HTTPS termination with ACM/managed certs, `HSTS`, secret injection (`deploy/env.production.example`), narrow `TRUSTED_PROXIES`, and IAM-role S3 KMS encryption.
+2. **Automated PostgreSQL Backups, WAL PITR & Restore Drill:** Configure continuous WAL archiving + encrypted daily snapshots and complete the first documented restore + `reconcile-storage --mode dry-run` drill (`docs/OPERATIONS_AND_BACKUP_RUNBOOK.md`).
+3. **Monitoring, Alerting & DB Role Hardening:** Wire readiness/5xx/deletion-outbox/`freshclam` alerts and apply PostgreSQL `SELECT, INSERT`-only privileges for the runtime role on `review_actions` and `audit_events`.
+4. **Transactional Email Verification & Password Recovery:** Add `users.email_verified_at` verification emails and out-of-band forgot-password reset token workflows, plus workspace storage quotas and legal counsel approval of `docs/COMMERCIAL_READINESS.md`.
+5. **Post-Pilot OCR & Field-Candidate Extraction:** Implement asynchronous OCR/AI candidate extraction linked to document bounding-box evidence while keeping `requireHumanReview = true` strictly enforced.

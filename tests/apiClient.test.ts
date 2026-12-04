@@ -461,3 +461,68 @@ test('sanitizeCsvCell catches whitespace-prefixed formulas and isLatestRequestSe
   assert.equal(isLatestRequestSeq(5, 5), true);
   assert.equal(isLatestRequestSeq(5, 4), false);
 });
+
+test('ApiClient sends CSRF tokens on changePassword, logoutAll, and membership endpoints', async () => {
+  const origDoc = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: { cookie: string } }).document = {
+    cookie: `${CSRF_COOKIE_NAME}=csrf-sec-999`,
+  };
+
+  try {
+    const calls: Array<{ url: string; method: string; csrf: string | null }> = [];
+    const client = new ApiClient({
+      baseUrl: '/api/v1',
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        const headers = new Headers(init?.headers);
+        calls.push({ url, method, csrf: headers.get(CSRF_HEADER_NAME) });
+
+        if (url.endsWith('/auth/change-password')) {
+          return new Response(
+            JSON.stringify({
+              changed: true,
+              revokedOtherSessions: 2,
+              sessionExpiresAt: '2026-12-20T00:00:00Z',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.endsWith('/auth/logout-all')) {
+          return new Response(null, { status: 204 });
+        }
+        if (url.endsWith('/memberships') && method === 'GET') {
+          return new Response(
+            JSON.stringify({ items: [] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(null, { status: 204 });
+      },
+    });
+
+    const pwRes = await client.changePassword('OldStrong!2026', 'NewStrong!2027');
+    assert.equal(pwRes.changed, true);
+    assert.equal(pwRes.revokedOtherSessions, 2);
+
+    await client.logoutAll();
+
+    const listRes = await client.listWorkspaceMemberships('ws-42');
+    assert.deepEqual(listRes.items, []);
+
+    await client.removeWorkspaceMembership('ws-42', 'mem-9');
+
+    assert.equal(calls[0].url, '/api/v1/auth/change-password');
+    assert.equal(calls[0].csrf, 'csrf-sec-999');
+    assert.equal(calls[1].url, '/api/v1/auth/logout-all');
+    assert.equal(calls[1].csrf, 'csrf-sec-999');
+    assert.equal(calls[2].url, '/api/v1/workspaces/ws-42/memberships');
+    assert.equal(calls[2].csrf, null);
+    assert.equal(calls[3].url, '/api/v1/workspaces/ws-42/memberships/mem-9');
+    assert.equal(calls[3].method, 'DELETE');
+    assert.equal(calls[3].csrf, 'csrf-sec-999');
+  } finally {
+    (globalThis as { document?: unknown }).document = origDoc;
+  }
+});
+

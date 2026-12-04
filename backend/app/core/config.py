@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 from functools import lru_cache
 from typing import Annotated, Any, Literal
 from urllib.parse import parse_qs, urlparse
@@ -13,6 +14,22 @@ _ALLOWED_SSL_MODES = frozenset(
     {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
 )
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_PLACEHOLDER_PATTERNS = (
+    "CHANGEME",
+    "REPLACEWITH",
+    "LOCALCOMPOSE",
+    "LOCALMINIO",
+)
+_EXACT_SAMPLE_SECRETS = frozenset({"MINIOADMIN", "POSTGRES", "PASSWORD", "SECRET"})
+
+
+def _contains_placeholder_secret(value: str) -> bool:
+    compact = re.sub(r"[\s_-]+", "", value.strip().upper())
+    if not compact:
+        return False
+    if compact in _EXACT_SAMPLE_SECRETS:
+        return True
+    return any(pattern in compact for pattern in _PLACEHOLDER_PATTERNS)
 
 
 def _parse_string_list(value: Any, *, field_name: str) -> list[str]:
@@ -352,6 +369,7 @@ class Settings(BaseSettings):
                 )
 
         normalized_proxies: list[str] = []
+        parsed_proxy_networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
         for raw_proxy in self.trusted_proxies:
             cleaned = raw_proxy.strip()
             if not cleaned:
@@ -370,6 +388,7 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "TRUSTED_PROXIES cannot use overly broad default routes (0.0.0.0/0 or ::/0)."
                 )
+            parsed_proxy_networks.append(network)
             normalized_proxies.append(str(network))
         self.trusted_proxies = normalized_proxies
 
@@ -396,20 +415,41 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "DB_STATEMENT_TIMEOUT_MS cannot be disabled (0) in staging and production environments."
                 )
-            if "CHANGE_ME" in secret_value.upper():
+            for proxy_net in parsed_proxy_networks:
+                if (
+                    isinstance(proxy_net, ipaddress.IPv4Network)
+                    and (
+                        proxy_net.prefixlen < 16
+                        or proxy_net == ipaddress.IPv4Network("192.168.0.0/16")
+                    )
+                ) or (
+                    isinstance(proxy_net, ipaddress.IPv6Network)
+                    and proxy_net.prefixlen < 32
+                ):
+                    raise ValueError(
+                        "TRUSTED_PROXIES cannot use broad CIDR ranges in staging or production; specify explicit proxy IPs or narrow subnets."
+                    )
+            if _contains_placeholder_secret(secret_value):
                 raise ValueError(
                     "JWT_SECRET_KEY cannot use a placeholder value in staging or production."
                 )
-            if "CHANGE_ME" in access_val.upper() or "CHANGE_ME" in secret_val.upper():
+            if _contains_placeholder_secret(access_val) or _contains_placeholder_secret(secret_val):
                 raise ValueError(
                     "S3 credentials cannot use placeholder values in staging or production."
                 )
-            if parsed_db.password and "CHANGE_ME" in parsed_db.password.upper():
+            if parsed_db.password and _contains_placeholder_secret(parsed_db.password):
                 raise ValueError(
                     "DATABASE_URL cannot use a placeholder password in staging or production."
                 )
 
         if self.app_env == "production":
+            if (
+                self.document_storage_backend == "s3"
+                and self.s3_server_side_encryption == "none"
+            ):
+                raise ValueError(
+                    "S3_SERVER_SIDE_ENCRYPTION cannot be 'none' in production environments."
+                )
             explicit_ssl = url_ssl_mode or (
                 None if self.db_ssl_mode == "auto" else self.db_ssl_mode
             )

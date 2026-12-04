@@ -3,7 +3,7 @@
 **Company:** NORUS AI  
 **Product:** NORUS BILLWISE  
 **Tagline:** *Beyond the World.*  
-**Stage:** Task 004 Complete — Production Infrastructure Foundation, Pilot Access Gate & Live Integration Suite (on `05ef8b25` baseline)
+**Stage:** Release Candidate Hardening Complete on Workspace (against remote `main` `9c3b212c288d` / CI #43 PASS)
 
 NORUS BILLWISE is a Supplier Invoice Document Staging, India GST Reconciliation, and Human Verification Workspace built for Chartered Accountants, accounting firms, bookkeeping professionals, and business finance teams (initial target market: India; designed for global expansion).
 
@@ -11,22 +11,28 @@ NORUS BILLWISE is a Supplier Invoice Document Staging, India GST Reconciliation,
 
 ## Current Implemented Scope
 
-- **Frontend SPA (`src/`):** React 19 + TypeScript + Vite SPA wired directly to the FastAPI `/api/v1` backend via a centralized cookie + CSRF client (`src/services/apiClient.ts`, `src/services/apiMappers.ts`), `AuthScreen` (sign in + pilot-token registration), `WorkspaceContext`, Dashboard, Invoices register, split-screen Review Centre (manual GST verification, mismatch safety gate, advisory duplicate checks, per-field review flags, immutable review history), Suppliers directory, Reports (KPIs, trend analytics, exceptions queue, server CSV export), and Settings. Supports opt-in read-only **Temporary Demo Mode** (`VITE_DEMO_MODE="true"`, default `"false"`) in development only — production builds (`npm run build`) fail hard if `VITE_DEMO_MODE="true"`.
+- **Frontend SPA (`src/`):** React 19 + TypeScript + Vite SPA wired directly to the FastAPI `/api/v1` backend via a centralized cookie + CSRF client (`src/services/apiClient.ts`, `src/services/apiMappers.ts`), `AuthScreen` (sign in + pilot-token registration), `WorkspaceContext`, Dashboard, Invoices register, split-screen Review Centre (manual GST verification, mismatch safety gate, advisory duplicate checks, per-field review flags, immutable review history), Suppliers directory, Reports (KPIs, trend analytics, exceptions queue, server CSV export), and Settings (GST entity/tolerance `0.00..10.00 INR`, password rotation, `Sign Out All Devices`, and `WORKSPACE_ADMIN` team role/status management). Supports opt-in read-only **Temporary Demo Mode** (`VITE_DEMO_MODE="true"`, default `"false"`) in development only — production builds (`npm run build`) fail hard if `VITE_DEMO_MODE="true"`.
 - **Backend Foundation (`backend/`):** Portable Python FastAPI + PostgreSQL 16+ service implementing:
   - SQLAlchemy 2.0 ORM models (19 tables) and Alembic migrations (`0001_initial_foundation` → `0005_pilot_invitations`)
-  - Argon2id password hashing, `HttpOnly`/`SameSite=Lax` JWT access + rotating SHA-256 refresh cookies, `Origin`/`Referer` + double-submit CSRF checks, PostgreSQL multi-worker auth & document rate limiting, and `REGISTRATION_MODE` (`invite_only` by default in `staging`/`production`) enforced via single-use SHA-256 hashed email-bound `pilot_invitations`
+  - Argon2id password hashing, `HttpOnly`/`SameSite=Lax` JWT access + rotating SHA-256 refresh cookies, `POST /api/v1/auth/change-password` (sibling session revocation + cookie rotation), `Origin`/`Referer` + double-submit CSRF checks, PostgreSQL multi-worker rate limiting, and `REGISTRATION_MODE` (`invite_only` by default in `staging`/`production`) enforced via single-use SHA-256 hashed email-bound `pilot_invitations`
+  - Startup fail-closed config guards rejecting sample/hyphenated placeholder secrets (`-change-me`, `local-minio-*`, `minioadmin`), broad `TRUSTED_PROXIES` CIDRs in `staging`/`production`, and `S3_SERVER_SIDE_ENCRYPTION=none` in `production`
   - Pluggable private `DocumentStorage` (`LocalFilesystemStorage` + `S3DocumentStorage` for S3/MinIO with SSE), synchronous `ClamAVDocumentScanner` (`zINSTREAM`), `CLEAN`-only delivery with `Content-Security-Policy: sandbox` on inline PDFs, durable `document_deletion_outbox` with `FOR UPDATE SKIP LOCKED` worker (`python -m app.maintenance run-deletion-worker`), and safe orphan reconciliation (`dry_run` default)
-  - Hardened PostgreSQL connection pooling & statement timeouts, `DB_SSL_MODE` validation, structured redacted JSON logging (`requestId` correlation, suppressed tracebacks in `staging`/`production`), and `/api/v1/ready` checking PostgreSQL + ClamAV `zPING` + storage accessibility without leaking secrets or writing test objects
+  - Hardened PostgreSQL connection pooling & statement timeouts, `DB_SSL_MODE` validation, structured redacted JSON logging (`requestId` correlation, suppressed tracebacks in `staging`/`production`), `/api/v1/ready`, and maintenance CLI commands (`ops-health-summary`, `prune-expired-auth-state`, `deletion-status`, `reconcile-storage`, `*-pilot-invite`)
   - Suppliers Master API, fixed-point `Decimal` GST reconciliation, mandatory human review & immutable `review_actions` / `audit_events`, and formula-safe streaming CSV export
-- **Container & Reverse Proxy Foundation (`backend/Dockerfile`, `Dockerfile.frontend`, `deploy/nginx/`, `docker-compose.yml`):** Non-root multi-stage backend & Nginx SPA containers plus an isolated staging/local Docker Compose topology (`PostgreSQL 16`, `ClamAV`, private `MinIO`, `migrate`, `backend`, deletion `worker`, and `Nginx` proxy).
-- **Not Implemented Yet:** Live automated OCR / AI field extraction, automated PostgreSQL PITR backups, email verification/password reset delivery, and production TLS/cloud secrets provisioning.
+- **Container & Deployment Templates (`backend/Dockerfile`, `Dockerfile.frontend`, `deploy/nginx/`, `docker-compose.yml`, `deploy/.env.compose.example`, `deploy/env.staging.example`, `deploy/env.production.example`):** Non-root multi-stage backend & Nginx SPA containers plus isolated local/staging Compose topology (`PostgreSQL 16`, `ClamAV`, private `MinIO`, `migrate`, `backend`, `worker`, `Nginx`).
+- **Not Implemented Yet (Track 005+):** Live automated OCR / AI field extraction, automated PostgreSQL PITR backups, email verification / forgot-password email delivery, billing/quota enforcement, and cloud TLS/secrets provisioning.
 
 ---
 
-## Tech Stack
+## Documentation Index
 
-- **Frontend:** React 19, TypeScript (strict mode), Vite 8, Tailwind CSS v4 (`@tailwindcss/vite`), Lucide React, Nginx 1.27 Alpine
-- **Backend:** Python 3.12+, FastAPI, Pydantic v2 (`pydantic-settings`), SQLAlchemy 2.0, Alembic, PostgreSQL 16+ (`psycopg`), `argon2-cffi`, `PyJWT`, `boto3`, ClamAV (`clamd`), `pytest`
+- `docs/CONFIGURATION.md` — Environment variable reference, fail-closed validation rules, and Compose vs cloud templates
+- `docs/OPERATIONS_AND_BACKUP_RUNBOOK.md` — CLI operations, PostgreSQL backups & restore drill SOP, S3 lifecycle, ClamAV response, alerting
+- `docs/SECURITY.md` — Threat model, implemented controls matrix, and external production prerequisites
+- `docs/USER_AND_ADMIN_GUIDE.md` — Firm onboarding, RBAC matrix, GST verification workflow, CSV export, and account security
+- `docs/COMMERCIAL_READINESS.md` — ICP positioning, billing boundary, and counsel-review legal/Privacy/DPA baselines
+- `docs/RELEASE_CHECKLIST.md` — Release Candidate Gates A–G
+- `docs/ARCHITECTURE.md`, `docs/API_CONTRACT.md`, `docs/DATABASE_SCHEMA.md`, `docs/TESTING.md`, `docs/STATUS.md`, `docs/NEXT_TASK.md`
 
 ---
 
@@ -46,7 +52,7 @@ Wait for `GET http://127.0.0.1:8080/api/v1/ready` to return `200`, or run the fu
 bash deploy/integration/run-compose-e2e.sh
 ```
 
-> **TLS Termination Boundary:** `docker-compose.yml` binds HTTP on `127.0.0.1:8080` for local/staging integration only. Real staging/production deployments must place a TLS 1.2+ terminator in front of Nginx, configure `APP_ENV=staging|production`, `COOKIE_SECURE=true`, HTTPS `CORS_ORIGINS`, encrypted S3 (`AES256`/`aws:kms`), managed `DB_SSL_MODE=require|verify-full`, and set `NGINX_HSTS_DIRECTIVE`.
+> **TLS Termination Boundary:** `docker-compose.yml` binds HTTP on `127.0.0.1:8080` for local/staging integration only. Real staging/production deployments must place a TLS 1.2+ terminator in front of Nginx using `deploy/env.staging.example` / `deploy/env.production.example` with managed secret injection.
 
 ### Local Frontend & Backend Dev Processes
 
@@ -65,9 +71,11 @@ alembic upgrade head
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Manage single-use pilot invitations via CLI:
+Operational CLI commands:
 
 ```bash
+python -m app.maintenance ops-health-summary
+python -m app.maintenance prune-expired-auth-state --retention-days 30
 python -m app.maintenance create-pilot-invite --email partner@firm.in --organization-name "Deshmukh & Associates" --issued-by ops-admin
 python -m app.maintenance list-pilot-invites
 python -m app.maintenance revoke-pilot-invite --email partner@firm.in
@@ -101,6 +109,7 @@ pytest -v -ra
 
 ## Important Limitations & Confidentiality Warning
 
-- **Staging/Local Integration Foundation Only:** Task 004 establishes container, proxy, logging, readiness, and pilot-gate controls, but **does not authorize live customer production deployment** until TLS termination, cloud secret management, managed PostgreSQL backups/PITR drills, monitoring/alerting, and email recovery flows are provisioned.
+- **Release Candidate Only — Production NOT Authorized Yet:** Cloud TLS termination, managed secret injection, automated PostgreSQL backups/PITR drills, monitoring/alerting, transactional email verification/reset, and live CI + Docker Compose E2E verification of the final release-candidate commit are still required before real customer data is permitted.
 - **No OCR or Automated AI Extraction Yet:** Accounting fields are entered or updated manually against uploaded scanned documents.
 - **Confidentiality warning:** **Never upload real confidential client or supplier invoices into local/staging integration stacks.** Use synthetic test files only.
+

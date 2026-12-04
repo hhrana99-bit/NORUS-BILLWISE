@@ -633,6 +633,77 @@ def logout_all_sessions(
     db.commit()
 
 
+def change_user_password(
+    db: Session,
+    *,
+    user: User,
+    current_session: UserSession,
+    current_password: str,
+    new_password: str,
+    settings: Settings,
+    ip_address: str | None,
+    user_agent: str | None,
+) -> tuple[IssuedSessionTokens, int]:
+    if not verify_password(user.password_hash, current_password):
+        raise AppError(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            code="INVALID_CREDENTIALS",
+            message="Current password is incorrect.",
+        )
+
+    if new_password == current_password:
+        raise AppError(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            code="VALIDATION_ERROR",
+            message="New password must differ from the current password.",
+        )
+
+    other_active_sessions = int(
+        db.scalar(
+            select(func.count(UserSession.id)).where(
+                UserSession.user_id == user.id,
+                UserSession.revoked_at.is_(None),
+                UserSession.id != current_session.id,
+            )
+        )
+        or 0
+    )
+
+    user.password_hash = hash_password(new_password)
+    revoke_user_sessions(db, user_id=user.id, reason="PASSWORD_CHANGED")
+
+    primary_org_id = get_primary_active_organization_id(db, user.id)
+    issued = _issue_new_session(
+        db,
+        user=user,
+        organization_id=primary_org_id,
+        settings=settings,
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+
+    for org_id in get_active_organization_ids(db, user.id):
+        record_audit_event(
+            db,
+            organization_id=org_id,
+            workspace_id=None,
+            actor_user=user,
+            event_type="auth.password_changed",
+            entity_type="user",
+            entity_id=user.id,
+            summary="User changed account password and rotated active session tokens.",
+            tone="warning",
+            metadata={
+                "sessionId": str(issued.session.id),
+                "revokedOtherSessions": other_active_sessions,
+            },
+            ip_address=ip_address,
+        )
+
+    db.commit()
+    return issued, other_active_sessions
+
+
 def validate_access_session(
     db: Session,
     *,

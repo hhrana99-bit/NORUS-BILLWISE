@@ -2,7 +2,7 @@
 
 **API Prefix:** `/api/v1`  
 **Framework:** FastAPI + Pydantic v2  
-**Milestone:** Task 002.7 Implemented Reports API, Formula-Safe CSV Export & Frontend Workspace API Integration *(Auth, Organizations/Workspaces/RBAC, Suppliers, Documents, Invoices/GST Reconciliation, Human Review, Reports & Formula-Safe CSV Export, and React SPA API wiring implemented in Tasks 002.2–002.7; ClamAV/S3 & Task 002.8 pending)*
+**Milestone:** Release Candidate Hardening (Auth, Organizations/Workspaces/RBAC, Pilot Invites, Password Rotation, Suppliers, Documents/ClamAV/S3, Invoices/GST Reconciliation, Human Review, Reports/CSV Export, Operations Readiness)
 
 ---
 
@@ -96,6 +96,13 @@
 - **Purpose:** Revoke all active `user_sessions` rows for the authenticated user (`LOGOUT_ALL`), terminating sessions across all devices and clearing local cookies.
 - **Auth:** Access cookie + `X-CSRF-Token` header.
 - **Response (`204 No Content`)**
+
+### `POST /api/v1/auth/change-password`
+- **Purpose:** Verify the user's current password via Argon2id, update the password hash (requiring 12+ non-whitespace characters different from `currentPassword`), revoke all other active `user_sessions` rows (`PASSWORD_CHANGED`), issue fresh rotated `HttpOnly` access/refresh/CSRF cookies for the current caller, and emit an organization-scoped `auth.password_changed` audit event.
+- **Auth:** Valid access cookie + `X-CSRF-Token` header + PostgreSQL multi-worker `change_password` rate limit.
+- **Request Body:** `{ "currentPassword": "...", "newPassword": "..." }`
+- **Response (`200 OK`):** `{ "changed": true, "revokedOtherSessions": 1, "sessionExpiresAt": "2026-12-20T10:30:00Z" }` + rotated `Set-Cookie` headers.
+- **Errors:** `401 INVALID_CREDENTIALS`, `403 CSRF_TOKEN_INVALID`, `422 VALIDATION_ERROR`, `429 RATE_LIMITED`.
 
 ### `GET /api/v1/auth/me`
 - **Purpose:** Return authenticated user profile and active organization/workspace memberships so the SPA can hydrate session state without reading cookies or `localStorage`.

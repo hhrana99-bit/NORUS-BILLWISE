@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from app.schemas.base import ApiModel
 
@@ -21,6 +21,13 @@ def normalize_and_validate_email(raw_email: str) -> str:
     if not local or not domain or "." not in domain or domain.startswith(".") or domain.endswith("."):
         raise ValueError("Invalid email address format.")
     return cleaned
+
+
+def _validate_strong_password(value: str) -> str:
+    non_ws = re.sub(r"\s+", "", value)
+    if len(non_ws) < 12:
+        raise ValueError("Password must contain at least 12 non-whitespace characters.")
+    return value
 
 
 class RegisterRequest(ApiModel):
@@ -43,10 +50,7 @@ class RegisterRequest(ApiModel):
     @field_validator("password")
     @classmethod
     def validate_password(cls, value: str) -> str:
-        non_ws = re.sub(r"\s+", "", value)
-        if len(non_ws) < 12:
-            raise ValueError("Password must contain at least 12 non-whitespace characters.")
-        return value
+        return _validate_strong_password(value)
 
     @field_validator("full_name", "firm_type")
     @classmethod
@@ -130,3 +134,25 @@ class MeResponse(ApiModel):
     user: UserSummaryDto
     organizations: list[OrganizationMembershipSummaryDto]
     workspaces: list[WorkspaceMembershipSummaryDto]
+
+
+class ChangePasswordRequest(ApiModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=12, max_length=128)
+
+    @field_validator("new_password")
+    @classmethod
+    def validate_new_password(cls, value: str) -> str:
+        return _validate_strong_password(value)
+
+    @model_validator(mode="after")
+    def validate_password_changed(self) -> ChangePasswordRequest:
+        if self.new_password == self.current_password:
+            raise ValueError("New password must differ from the current password.")
+        return self
+
+
+class ChangePasswordResponse(ApiModel):
+    changed: bool = True
+    revoked_other_sessions: int = 0
+    session_expires_at: datetime

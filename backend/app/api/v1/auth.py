@@ -20,6 +20,8 @@ from app.core.deps import (
 )
 from app.db.session import get_db
 from app.schemas.auth import (
+    ChangePasswordRequest,
+    ChangePasswordResponse,
     LoginRequest,
     LoginResponse,
     MeResponse,
@@ -31,6 +33,7 @@ from app.schemas.auth import (
     WorkspaceMembershipSummaryDto,
 )
 from app.services.auth_service import (
+    change_user_password,
     get_user_memberships_snapshot,
     login_user,
     logout_all_sessions,
@@ -262,6 +265,53 @@ def logout_all(
     response = Response(status_code=status.HTTP_204_NO_CONTENT)
     clear_auth_cookies(response, settings)
     return response
+
+
+@router.post(
+    "/change-password",
+    response_model=ChangePasswordResponse,
+    response_model_by_alias=True,
+    dependencies=[Depends(require_csrf)],
+    summary="Change authenticated user password, revoke other sessions, and rotate current cookies",
+)
+def change_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    response: Response,
+    principal: AuthPrincipal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> ChangePasswordResponse:
+    client_ip = get_client_ip(request)
+    enforce_auth_rate_limit(
+        request,
+        settings,
+        action="change_password",
+        ip_address=client_ip,
+        account_identifier=str(principal.user.id),
+    )
+    issued, revoked_other_sessions = change_user_password(
+        db,
+        user=principal.user,
+        current_session=principal.session,
+        current_password=payload.current_password,
+        new_password=payload.new_password,
+        settings=settings,
+        ip_address=client_ip,
+        user_agent=request.headers.get("user-agent"),
+    )
+    set_auth_cookies(
+        response,
+        settings,
+        access_token=issued.access_token,
+        refresh_token=issued.refresh_token,
+        csrf_token=issued.csrf_token,
+    )
+    return ChangePasswordResponse(
+        changed=True,
+        revoked_other_sessions=revoked_other_sessions,
+        session_expires_at=issued.refresh_expires_at,
+    )
 
 
 @router.get(

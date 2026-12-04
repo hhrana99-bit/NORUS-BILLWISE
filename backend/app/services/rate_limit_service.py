@@ -137,6 +137,7 @@ def enforce_auth_rate_limit(
         "login": settings.login_rate_limit_max_attempts,
         "register": settings.register_rate_limit_max_attempts,
         "refresh": settings.refresh_rate_limit_max_attempts,
+        "change_password": settings.login_rate_limit_max_attempts,
     }
     max_attempts = limit_map[action]
     window_seconds = settings.rate_limit_window_seconds

@@ -13,7 +13,7 @@ npm run build
 
 - `npm ci`: Deterministic clean installation via `npm` using `package-lock.json`.
 - `npm run lint`: Runs `tsc --noEmit` with `strict`, `noUnusedLocals`, `noUnusedParameters`, and `noFallthroughCasesInSwitch`.
-- `npm test`: Runs `tsx --test tests/*.test.ts` (25 unit tests across `tests/services.test.ts`, `tests/apiClient.test.ts`, and `tests/demoMode.test.ts`), including verification that `assertProductionDemoModeDisabled` throws a fatal error whenever `VITE_DEMO_MODE="true"` in `production` builds via `.env`, `.env.local`, `.env.production`, or `process.env`.
+- `npm test`: Runs `tsx --test tests/*.test.ts` (26 unit tests across `tests/services.test.ts`, `tests/apiClient.test.ts`, and `tests/demoMode.test.ts`), including verification of CSRF headers on `changePassword`, `logoutAll`, and workspace memberships, plus `assertProductionDemoModeDisabled` checks whenever `VITE_DEMO_MODE="true"` in `production` builds.
 - `npm run build`: Production Vite bundle build (`vite build`).
 - **Build Guard Verification:** Running `VITE_DEMO_MODE=true npm run build` MUST exit non-zero and refuse to emit a production bundle.
 
@@ -42,12 +42,13 @@ pytest -v -ra
 ```
 
 ### Coverage Highlights (`backend/tests/`)
-- `test_config.py`: `Settings` `NoDecode` CORS/proxies, secret guards, ClamAV & S3 validation, plus Task 004 `DB_POOL_*`, `DB_STATEMENT_TIMEOUT_MS`, `DB_SSL_MODE` (production remote `require` vs `disable`/`allow`/`prefer` rejection & URL `sslmode` conflict detection), `effective_log_format`, and `effective_registration_mode`.
+- `test_config.py`: `Settings` `NoDecode` CORS/proxies, secret guards (including hyphenated `-change-me`, `local-minio-*`, and `minioadmin` sample rejection), broad `TRUSTED_PROXIES` CIDR rejection in `staging`/`production`, production S3 SSE guard, ClamAV & S3 validation, `DB_POOL_*`, `DB_STATEMENT_TIMEOUT_MS`, `DB_SSL_MODE`, `effective_log_format`, and `effective_registration_mode`.
 - `test_health_and_app.py`: `/api/v1/health`, `/api/v1/ready` (`200` when DB + ClamAV `zPING\0 -> PONG\0` + S3 `head_bucket` / local root are healthy; `503` redacted on unreachable DB, unreachable `clamd`, unreachable S3, or unwritable local storage without writing test objects or leaking buckets/paths/credentials), plus socket tests for `ClamAVDocumentScanner.ping()`.
 - `test_logging.py`: Redaction of DB DSN credentials, `Bearer` tokens, auth/CSRF cookies, JWTs, `nbw_pilot_` tokens, and `storageKey`s; `RedactingContextFilter(suppress_exc_traceback=True)` + `JsonLogFormatter()` top-level `safe_extra` output and `ReadableTextFormatter` traceback suppression; `configure_logging` targeting `sys.stderr` with single `_norus_managed` handler deduplication; `stdout` JSON purity for storage/deletion CLI commands and child subprocess `stdout`/`stderr` separation; and `RequestIdMiddleware` inbound validation + `caplog` access-log `requestId`/`statusCode`/`durationMs` correlation.
 - `test_pilot_registration.py` (PostgreSQL 16): Enforces `REGISTRATION_MODE=invite_only` (`403 PILOT_INVITE_REQUIRED` with zero DB side effects), email binding, strict `allowed_organization_name` enforcement (rejecting missing, blank, and mismatched organization names without consuming the token, while permitting normalized matches and unrestricted invites), atomic single-use token consumption, rejection of expired/revoked/reused tokens, `ThreadPoolExecutor` single-use race safety (`[201, 403]`), and `python -m app.maintenance create-pilot-invite` / `list-pilot-invites` / `revoke-pilot-invite` in-process and subprocess verification (pure JSON on `stdout`, redacted operational logs on `stderr`, and `get_settings.cache_clear()` isolation).
 - `test_models.py` & `test_migrations.py`: 19-table parity (`pilot_invitations` included), `0001` → `0005_pilot_invitations` linear chain, `op.f(...)` check-constraint parity, PostgreSQL constraint checks, `0003 -> 0002` data-compatible downgrade, and pre-connection destructive URL guards.
-- `test_security.py`, `test_auth_and_tenancy.py`, `test_suppliers.py`, `test_documents.py`, `test_storage_lifecycle.py`, `test_invoices.py`, `test_review.py`, `test_reports_and_audit.py`: Existing security, tenancy, ClamAV scanning, S3/deletion outbox, reconciliation, human-review concurrency, and CSV export suites remain intact.
+- `test_auth_and_tenancy.py`: Auth cookies, refresh rotation & family reuse detection, `POST /api/v1/auth/change-password` (Argon2id check, CSRF, cookie rotation, sibling session revocation), RBAC workspace membership lifecycle, and multi-worker PostgreSQL rate limits.
+- `test_security.py`, `test_suppliers.py`, `test_documents.py`, `test_storage_lifecycle.py`, `test_invoices.py`, `test_review.py`, `test_reports_and_audit.py`: Security, ClamAV scanning, S3/deletion outbox, reconciliation, human-review concurrency, and CSV export suites.
 
 ## 4. Live Staging / Local Docker Compose Integration Verification
 
@@ -68,5 +69,5 @@ This boots `postgres:16-alpine`, `clamav/clamav:stable`, `minio/minio` + `minio-
 ## 5. Sandbox Container Verification Boundary
 
 Inside the Google AI Studio container:
-- **Executed:** `npm run lint`, `npm test`, `npm run build`, `VITE_DEMO_MODE=true npm run build` rejection check, Python syntax compilation (`compileall`), and standalone `app.core.logging` formatting/redaction/`stderr` handler + child-subprocess `stdout`/`stderr` checks.
-- **NOT RUN (Blocked by Container Runtime):** `pytest`, PostgreSQL 16 `alembic upgrade head`, and `docker compose` / live `clamd` / MinIO E2E execution (no `pip`, `pytest`, PostgreSQL 16, ClamAV, or Docker daemon in sandbox). Run GitHub Actions CI + `bash deploy/integration/run-compose-e2e.sh` on a Docker host after publishing the Task 004.4 fix to verify those live paths.
+- **Executed:** `npm audit --omit=dev` (`0` vulnerabilities), `npm run lint`, `npm test` (26/26), `npm run build`, `VITE_DEMO_MODE=true npm run build` rejection check, `python3 -m compileall backend deploy/integration`, Python AST syntax validation on modified test files, and `python3 deploy/integration/verify_stack.py --help`.
+- **NOT RUN (Blocked by Container Runtime):** `pytest`, PostgreSQL 16 `alembic upgrade head`, and `docker compose` / live `clamd` / MinIO E2E execution (no third-party Python packages, `pytest`, PostgreSQL 16, ClamAV, or Docker daemon in sandbox). Synchronize changes to GitHub (`main`) and run GitHub Actions CI + `bash deploy/integration/run-compose-e2e.sh` on a Docker host to verify those live paths.

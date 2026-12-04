@@ -2129,3 +2129,85 @@ def test_rate_limiter_database_failure_fails_closed_without_secret_leak(
         assert ACCESS_COOKIE_NAME not in resp.headers.get("set-cookie", "")
 
 
+def test_change_password_rotates_current_session_revokes_siblings_and_enforces_checks(
+    make_client: Callable[..., TestClient],
+) -> None:
+    primary_client = make_client()
+    reg = _register_user(primary_client, prefix="pwchange", org_name="Password Practice")
+    email = reg["user"]["email"]
+
+    secondary_client = make_client()
+    assert (
+        secondary_client.post(
+            "/api/v1/auth/login",
+            json={"email": email, "password": "StrongPractice!2026"},
+        ).status_code
+        == 200
+    )
+
+    # Wrong current password rejected
+    bad_cur = primary_client.post(
+        "/api/v1/auth/change-password",
+        headers=_csrf_headers(primary_client),
+        json={
+            "currentPassword": "WrongCurrent!2026",
+            "newPassword": "UpdatedStrongPass!2027",
+        },
+    )
+    assert bad_cur.status_code == 401
+    assert bad_cur.json()["error"]["code"] == "INVALID_CREDENTIALS"
+
+    # Reusing identical password rejected
+    same_pw = primary_client.post(
+        "/api/v1/auth/change-password",
+        headers=_csrf_headers(primary_client),
+        json={
+            "currentPassword": "StrongPractice!2026",
+            "newPassword": "StrongPractice!2026",
+        },
+    )
+    assert same_pw.status_code == 422
+
+    # Missing CSRF token rejected
+    no_csrf = primary_client.post(
+        "/api/v1/auth/change-password",
+        json={
+            "currentPassword": "StrongPractice!2026",
+            "newPassword": "UpdatedStrongPass!2027",
+        },
+    )
+    assert no_csrf.status_code == 403
+
+    # Valid password change succeeds, rotates primary session, and revokes sibling sessions
+    changed = primary_client.post(
+        "/api/v1/auth/change-password",
+        headers=_csrf_headers(primary_client),
+        json={
+            "currentPassword": "StrongPractice!2026",
+            "newPassword": "UpdatedStrongPass!2027",
+        },
+    )
+    assert changed.status_code == 200
+    body = changed.json()
+    assert body["changed"] is True
+    assert body["revokedOtherSessions"] == 1
+    assert body["sessionExpiresAt"]
+
+    # Current client still authenticated with rotated session cookie
+    assert primary_client.get("/api/v1/auth/me").status_code == 200
+    # Sibling session was revoked
+    assert secondary_client.get("/api/v1/auth/me").status_code == 401
+    # Old password no longer works, new password works
+    old_login = make_client().post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": "StrongPractice!2026"},
+    )
+    assert old_login.status_code == 401
+    new_login = make_client().post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": "UpdatedStrongPass!2027"},
+    )
+    assert new_login.status_code == 200
+
+
+

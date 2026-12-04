@@ -8,10 +8,15 @@ import sys
 import threading
 import uuid
 from collections.abc import Sequence
+from datetime import timedelta
+
+from sqlalchemy import delete, func, select, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.db.session import create_db_engine, create_session_factory
+from app.models.tenancy import AuthRateLimitBucket, UserSession, utc_now
 from app.services.deletion_outbox_service import (
     DeletionStatus,
     get_deletion_outbox_summary,
@@ -29,7 +34,8 @@ from app.services.reconciliation_storage_service import (
     ReconciliationMode,
     reconcile_document_storage,
 )
-from app.services.storage_service import build_document_storage
+from app.services.scanner_service import build_document_scanner
+from app.services.storage_service import StorageUnavailableError, build_document_storage
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +162,27 @@ def build_parser() -> argparse.ArgumentParser:
     revoke_target.add_argument("--id", type=str, default=None, help="Pilot invitation UUID.")
     revoke_target.add_argument("--email", type=str, default=None, help="Invited email address.")
 
+    prune_auth = subparsers.add_parser(
+        "prune-expired-auth-state",
+        help="Inspect or prune expired/revoked sessions and stale auth rate-limit buckets (dry-run default).",
+    )
+    prune_auth.add_argument(
+        "--retention-days",
+        type=int,
+        default=30,
+        help="Minimum age in days after expiry/revocation/update before pruning (minimum 1).",
+    )
+    prune_auth.add_argument(
+        "--apply",
+        action="store_true",
+        help="Actually delete eligible expired records (defaults to read-only dry-run).",
+    )
+
+    subparsers.add_parser(
+        "ops-health-summary",
+        help="Emit a sanitized JSON operational summary (DB, scanner, storage, deletion outbox, auth state).",
+    )
+
     return parser
 
 
@@ -259,7 +286,153 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 0
 
+        if args.command == "prune-expired-auth-state":
+            retention_days = max(1, int(args.retention_days))
+            cutoff = utc_now() - timedelta(days=retention_days)
+            stale_session_filter = (UserSession.expires_at < cutoff) | (
+                UserSession.revoked_at.is_not(None) & (UserSession.revoked_at < cutoff)
+            )
+            stale_bucket_filter = (
+                AuthRateLimitBucket.updated_at < cutoff
+            ) & (
+                AuthRateLimitBucket.blocked_until.is_(None)
+                | (AuthRateLimitBucket.blocked_until < cutoff)
+            )
+            with session_factory() as db:
+                eligible_sessions = int(
+                    db.scalar(
+                        select(func.count(UserSession.id)).where(stale_session_filter)
+                    )
+                    or 0
+                )
+                eligible_buckets = int(
+                    db.scalar(
+                        select(func.count(AuthRateLimitBucket.bucket_key)).where(
+                            stale_bucket_filter
+                        )
+                    )
+                    or 0
+                )
+                deleted_sessions = 0
+                deleted_buckets = 0
+                if args.apply:
+                    deleted_sessions = int(
+                        db.execute(
+                            delete(UserSession)
+                            .where(stale_session_filter)
+                            .execution_options(synchronize_session=False)
+                        ).rowcount
+                        or 0
+                    )
+                    deleted_buckets = int(
+                        db.execute(
+                            delete(AuthRateLimitBucket)
+                            .where(stale_bucket_filter)
+                            .execution_options(synchronize_session=False)
+                        ).rowcount
+                        or 0
+                    )
+                    db.commit()
+                    logger.info(
+                        "Pruned expired auth state: retention_days=%d sessions=%d buckets=%d",
+                        retention_days,
+                        deleted_sessions,
+                        deleted_buckets,
+                    )
+            print(
+                json.dumps(
+                    {
+                        "command": "prune-expired-auth-state",
+                        "mode": "apply" if args.apply else "dry_run",
+                        "retentionDays": retention_days,
+                        "cutoff": cutoff.isoformat(),
+                        "eligibleSessions": eligible_sessions,
+                        "eligibleRateLimitBuckets": eligible_buckets,
+                        "deletedSessions": deleted_sessions,
+                        "deletedRateLimitBuckets": deleted_buckets,
+                    }
+                )
+            )
+            return 0
+
         storage = build_document_storage(settings)
+
+        if args.command == "ops-health-summary":
+            now = utc_now()
+            db_ok = True
+            active_sessions = 0
+            outbox_summary = {
+                "pending": 0,
+                "processing": 0,
+                "succeeded": 0,
+                "failed": 0,
+                "overduePending": 0,
+            }
+            try:
+                with session_factory() as db:
+                    db.execute(text("SELECT 1"))
+                    summary = get_deletion_outbox_summary(db)
+                    outbox_summary = {
+                        "pending": summary.pending,
+                        "processing": summary.processing,
+                        "succeeded": summary.succeeded,
+                        "failed": summary.failed,
+                        "overduePending": summary.overdue_pending,
+                    }
+                    active_sessions = int(
+                        db.scalar(
+                            select(func.count(UserSession.id)).where(
+                                UserSession.revoked_at.is_(None),
+                                UserSession.rotated_at.is_(None),
+                                UserSession.expires_at > now,
+                            )
+                        )
+                        or 0
+                    )
+            except (SQLAlchemyError, OSError):
+                db_ok = False
+
+            storage_ok = True
+            try:
+                storage.check_ready()
+            except (StorageUnavailableError, OSError, Exception):
+                storage_ok = False
+
+            scanner = build_document_scanner(settings)
+            ping_fn = getattr(scanner, "ping", None)
+            if callable(ping_fn):
+                try:
+                    scanner_status = (
+                        "connected"
+                        if ping_fn(timeout_seconds=min(float(settings.clamav_timeout_seconds), 3.0))
+                        else "unreachable"
+                    )
+                except Exception:
+                    scanner_status = "unreachable"
+            elif settings.document_scanner_mode == "dev_stub_clean" and scanner is not None:
+                scanner_status = "stub"
+            else:
+                scanner_status = "disabled"
+
+            healthy = db_ok and storage_ok and scanner_status in {"connected", "stub"}
+            print(
+                json.dumps(
+                    {
+                        "command": "ops-health-summary",
+                        "environment": settings.app_env,
+                        "registrationMode": settings.effective_registration_mode,
+                        "databaseTarget": settings.redacted_database_target(),
+                        "storageTarget": settings.redacted_storage_target(),
+                        "database": "connected" if db_ok else "unreachable",
+                        "storage": "accessible" if storage_ok else "unreachable",
+                        "scanner": scanner_status,
+                        "activeSessions": active_sessions,
+                        "deletionOutbox": outbox_summary,
+                        "healthy": healthy,
+                    }
+                )
+            )
+            return 0 if healthy else 2
 
         if args.command == "run-deletion-worker":
             interval_seconds = max(1, int(args.interval_seconds))
