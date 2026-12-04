@@ -156,6 +156,29 @@ def _verify_live_clamd_eicar_via_docker(*, compose_file: str) -> None:
     assert "EICAR_REJECTED_OK" in out, out
 
 
+def _verify_ops_health_summary_via_docker(*, compose_file: str) -> None:
+    cmd = [
+        "docker",
+        "compose",
+        "-f",
+        compose_file,
+        "exec",
+        "-T",
+        "backend",
+        "python",
+        "-m",
+        "app.maintenance",
+        "ops-health-summary",
+    ]
+    out = subprocess.check_output(cmd, text=True)
+    payload = json.loads(out)
+    assert payload.get("command") == "ops-health-summary", payload
+    assert payload.get("healthy") is True, payload
+    assert payload.get("database") == "connected", payload
+    assert payload.get("storage") == "accessible", payload
+    assert payload.get("scanner") in {"connected", "stub"}, payload
+
+
 def run_verification(
     *,
     base_url: str,
@@ -163,6 +186,7 @@ def run_verification(
     pilot_token: str | None,
     pilot_email: str | None,
     verify_clamav_eicar: bool,
+    verify_ops_summary: bool,
 ) -> None:
     client = _SessionHttpClient(base_url)
 
@@ -247,7 +271,26 @@ def run_verification(
     )
     assert status == 403, f"Reused pilot token must fail 403, got {status}"
 
-    # 5. Upload clean synthetic PDF -> real ClamAV CLEAN -> MinIO private S3 -> stream preview headers
+    # 5. Disallowed file upload / magic-byte mismatch rejection + clean PDF upload -> real ClamAV CLEAN -> MinIO private S3
+    bad_ct, bad_body = _build_multipart_pdf(
+        filename="disguised-invalid.pdf",
+        file_bytes=b"NOT_A_PDF_MAGIC_HEADER_0123456789",
+        fields={
+            "supplierName": "Invalid Upload Test",
+            "invoiceNumber": f"BAD-{uid.upper()}",
+            "createDraftInvoice": "false",
+        },
+    )
+    bad_status, _, bad_resp = client.request(
+        "POST",
+        f"/api/v1/workspaces/{workspace_id}/documents",
+        raw_body=bad_body,
+        headers={"Content-Type": bad_ct},
+        include_csrf=True,
+    )
+    assert bad_status == 415, f"Expected 415 on invalid magic-byte PDF, got {bad_status}"
+    assert json.loads(bad_resp)["error"]["code"] == "UNSUPPORTED_MEDIA_TYPE"
+
     content_type, multipart_body = _build_multipart_pdf(
         filename="synthetic-gst-invoice.pdf",
         file_bytes=MINIMAL_CLEAN_PDF,
@@ -280,6 +323,32 @@ def run_verification(
     assert headers.get("content-security-policy") == "sandbox"
     assert headers.get("x-content-type-options") == "nosniff"
 
+    # Cross-workspace isolation must return 404 for foreign workspace invoice/document access
+    foreign_ws_id = uuid.uuid4()
+    foreign_inv_status, _, foreign_inv_raw = client.request(
+        "GET",
+        f"/api/v1/workspaces/{foreign_ws_id}/invoices/{invoice_id}",
+    )
+    assert foreign_inv_status == 404, f"Expected 404 for foreign invoice access, got {foreign_inv_status}"
+    assert json.loads(foreign_inv_raw)["error"]["code"] == "WORKSPACE_NOT_FOUND"
+
+    foreign_doc_status, _, foreign_doc_raw = client.request(
+        "GET",
+        f"/api/v1/workspaces/{foreign_ws_id}/documents/{doc_id}/content",
+    )
+    assert foreign_doc_status == 404, f"Expected 404 for foreign doc access, got {foreign_doc_status}"
+    assert json.loads(foreign_doc_raw)["error"]["code"] == "WORKSPACE_NOT_FOUND"
+
+    # Missing X-CSRF-Token on state-changing PATCH must fail closed with 403 CSRF_TOKEN_INVALID
+    no_csrf_status, _, no_csrf_raw = client.request(
+        "PATCH",
+        f"/api/v1/workspaces/{workspace_id}/invoices/{invoice_id}",
+        json_body={"reviewerNote": "Should be rejected without CSRF."},
+        include_csrf=False,
+    )
+    assert no_csrf_status == 403, f"Expected 403 when CSRF header missing, got {no_csrf_status}"
+    assert json.loads(no_csrf_raw)["error"]["code"] == "CSRF_TOKEN_INVALID"
+
     # 6. Update synthetic invoice math, verify as human reviewer, confirm immutability, export CSV
     status, _, patch_raw = client.request(
         "PATCH",
@@ -298,11 +367,21 @@ def run_verification(
     status, _, verify_raw = client.request(
         "POST",
         f"/api/v1/workspaces/{workspace_id}/invoices/{invoice_id}/verify",
-        json_body={"reviewerNote": "Synthetic live integration check verified."},
+        json_body={"confirmationNote": "Synthetic live integration check verified."},
         include_csrf=True,
     )
     assert status == 200, f"Invoice verify failed ({status}): {verify_raw.decode('utf-8', 'replace')}"
     assert json.loads(verify_raw)["status"] == "VERIFIED"
+
+    # Verified invoice must reject edits with 409 VERIFIED_INVOICE_LOCKED
+    locked_status, _, locked_raw = client.request(
+        "PATCH",
+        f"/api/v1/workspaces/{workspace_id}/invoices/{invoice_id}",
+        json_body={"totalAmount": "1190.00"},
+        include_csrf=True,
+    )
+    assert locked_status == 409, f"Expected 409 editing verified invoice, got {locked_status}"
+    assert json.loads(locked_raw)["error"]["code"] == "VERIFIED_INVOICE_LOCKED"
 
     # Unauthenticated and foreign-workspace CSV export requests must fail closed
     unauth_client = _SessionHttpClient(base_url)
@@ -331,9 +410,19 @@ def run_verification(
     assert "no-store" in headers.get("cache-control", ""), headers
     assert f"SYN-{uid.upper()}".encode("utf-8") in csv_raw
 
-    # 7. Confirm live clamd service rejects standard EICAR signature
+    # 7. Verify logout invalidates active session cookies
+    logout_status, _, _ = client.request("POST", "/api/v1/auth/logout", include_csrf=True)
+    assert logout_status == 204, f"Expected 204 from /auth/logout, got {logout_status}"
+
+    post_logout_status, _, post_logout_raw = client.request("GET", "/api/v1/auth/me")
+    assert post_logout_status == 401, f"Expected 401 after logout, got {post_logout_status}"
+    assert json.loads(post_logout_raw)["error"]["code"] == "UNAUTHORIZED"
+
+    # 8. Confirm live clamd EICAR rejection and maintenance ops health summary CLI
     if verify_clamav_eicar:
         _verify_live_clamd_eicar_via_docker(compose_file=compose_file)
+    if verify_ops_summary:
+        _verify_ops_health_summary_via_docker(compose_file=compose_file)
 
     print(
         json.dumps(
@@ -358,6 +447,7 @@ def main() -> int:
     parser.add_argument("--pilot-token", default=None)
     parser.add_argument("--pilot-email", default=None)
     parser.add_argument("--skip-clamav-eicar", action="store_true")
+    parser.add_argument("--skip-ops-summary", action="store_true")
     args = parser.parse_args()
 
     run_verification(
@@ -366,6 +456,7 @@ def main() -> int:
         pilot_token=args.pilot_token,
         pilot_email=args.pilot_email,
         verify_clamav_eicar=not args.skip_clamav_eicar,
+        verify_ops_summary=not args.skip_ops_summary,
     )
     return 0
 

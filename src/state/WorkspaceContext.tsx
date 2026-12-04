@@ -159,6 +159,14 @@ export function isLatestRequestSeq(
   return currentSeq === requestSeq;
 }
 
+export async function executeLogoutAllFlow(
+  revokeAll: () => Promise<void>,
+  onRevoked: (message: string) => void
+): Promise<void> {
+  await revokeAll();
+  onRevoked('Signed out from all active sessions.');
+}
+
 export function filterNotificationsBySettings(
   items: NotificationItem[],
   settings: Pick<
@@ -890,9 +898,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
     setMutationInFlight(true);
     try {
-      await apiClient.logoutAll();
+      await executeLogoutAllFlow(
+        () => apiClient.logoutAll(),
+        (message) => clearSessionState(message)
+      );
     } finally {
-      clearSessionState('Signed out from all active sessions.');
       setMutationInFlight(false);
     }
   }, [clearSessionState, isDemoMode]);

@@ -22,7 +22,10 @@ import {
   mapWorkspaceSettingsDto,
 } from '../src/services/apiMappers.ts';
 import { sanitizeCsvCell } from '../src/services/reportService.ts';
-import { isLatestRequestSeq } from '../src/state/WorkspaceContext.tsx';
+import {
+  executeLogoutAllFlow,
+  isLatestRequestSeq,
+} from '../src/state/WorkspaceContext.tsx';
 
 test('URL, cookie, and filename helpers behave deterministically', () => {
   assert.equal(resolveApiBaseUrl(''), '/api/v1');
@@ -526,3 +529,28 @@ test('ApiClient sends CSRF tokens on changePassword, logoutAll, and membership e
   }
 });
 
+test('executeLogoutAllFlow only clears local session when server revocation succeeds', async () => {
+  const events: string[] = [];
+  await executeLogoutAllFlow(
+    async () => Promise.resolve(),
+    (msg) => events.push(msg)
+  );
+  assert.deepEqual(events, ['Signed out from all active sessions.']);
+
+  const failureEvents: string[] = [];
+  await assert.rejects(
+    () =>
+      executeLogoutAllFlow(
+        async () => {
+          throw new ApiClientError({
+            status: 500,
+            code: 'INTERNAL_SERVER_ERROR',
+            message: 'Session revocation unavailable.',
+          });
+        },
+        (msg) => failureEvents.push(msg)
+      ),
+    (err: unknown) => err instanceof ApiClientError && err.status === 500
+  );
+  assert.deepEqual(failureEvents, []);
+});

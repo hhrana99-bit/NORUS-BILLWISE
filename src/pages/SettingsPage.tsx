@@ -210,6 +210,18 @@ export function SettingsPage() {
     }
   };
 
+  const handleLogoutAll = async () => {
+    if (isDemoMode) return;
+    setPasswordError(null);
+    setPasswordStatus(null);
+    try {
+      await logoutAll();
+    } catch (err) {
+      setConfirmLogoutAll(false);
+      setPasswordError(formatApiErrorMessage(err));
+    }
+  };
+
   const handleAddMember = async (e: FormEvent) => {
     e.preventDefault();
     if (!isWorkspaceAdmin || !activeWorkspaceId || membersBusy) return;
@@ -826,7 +838,7 @@ export function SettingsPage() {
                     <button
                       type="button"
                       disabled={isDemoMode || mutationInFlight}
-                      onClick={() => void logoutAll()}
+                      onClick={() => void handleLogoutAll()}
                       className="inline-flex h-9 items-center rounded-lg bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
                     >
                       Confirm Sign Out All

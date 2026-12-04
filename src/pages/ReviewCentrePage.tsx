@@ -197,8 +197,12 @@ export function ReviewCentrePage() {
   const openFlags = (draft.reviewFlags ?? []).filter(
     (f) => f.status === 'OPEN'
   );
+  const hasLineItemVariance =
+    draft.lineItemReconciliationStatus === 'VARIANCE_WARNING';
   const hasServerVariance =
-    draft.reconciliationStatus === 'VARIANCE_DETECTED' || !check.isBalanced;
+    !check.isBalanced ||
+    hasLineItemVariance ||
+    (!hasUnsavedChanges && draft.reconciliationStatus === 'VARIANCE_DETECTED');
   const activeDuplicateWarning = settings.enableDuplicateWarnings
     ? draft.duplicateWarning
     : undefined;
