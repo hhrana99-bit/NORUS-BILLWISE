@@ -28,7 +28,7 @@ NORUS BILLWISE is a workspace for Chartered Accountants, bookkeeping practices, 
 | Upload PDF/PNG/JPEG/WEBP Invoices & Stage Drafts | Yes | Yes | Yes | No |
 | Edit Invoice Metadata, Tax Split & Field Notes | Yes | Yes | Drafts only | No |
 | Verify, Flag, Resolve Flags, or Reopen Invoices | Yes | Yes | No | No |
-| Delete Non-Verified Invoices (`document_deletion_outbox`) | Yes | Yes | No | No |
+| Delete Non-Verified Invoices (`document_deletion_outbox`) | Yes | No | No | No |
 | Export Formula-Safe Accounting CSV | Yes | Yes | No | Yes |
 | Edit Workspace GST Settings & Rounding Tolerance | Yes | No | No | No |
 | Add / Suspend / Change Role / Remove Workspace Members | Yes | No | No | No |

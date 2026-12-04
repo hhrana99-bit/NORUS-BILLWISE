@@ -17,13 +17,13 @@
    - Added `POST /api/v1/auth/change-password` (`ChangePasswordRequest` / `ChangePasswordResponse`) with Argon2id verification, 12+ non-whitespace char rule, distinct-password enforcement, CSRF + `change_password` PostgreSQL rate limiting, sibling `UserSession` revocation (`PASSWORD_CHANGED`), current cookie rotation, and `auth.password_changed` org-scoped audit trail.
    - Added zero-schema-change CLI commands `python -m app.maintenance prune-expired-auth-state` (safe `dry_run` default, `--apply` cleanup) and `ops-health-summary` (pure JSON health/outbox/session diagnostic).
 
-3. **Frontend UX & Settings Completeness (`src/services/apiClient.ts`, `src/state/WorkspaceContext.tsx`, `src/pages/SettingsPage.tsx`, `tests/apiClient.test.ts`)**
-   - Fixed `SettingsPage` rounding tolerance validation & `<input max="10">` from `100` to `10.00 INR` to match backend `WorkspaceSettingsUpdateRequest` and PostgreSQL `CHECK` constraints.
-   - Added **Account Security & Sessions** card (Change Password form + inline-confirmed `Sign Out All` devices action) and **Workspace Team & Roles** panel (`WORKSPACE_ADMIN` / `REVIEWER` / `VIEWER` roster + `WORKSPACE_ADMIN` add/role/suspend/remove controls) outside the Workspace Settings `<form>` cleanly, preserving Demo Mode safety guards.
-   - Extended `tests/apiClient.test.ts` covering CSRF injection on `/auth/change-password`, `/auth/logout-all`, and `/workspaces/{id}/memberships`.
+3. **Frontend UX, Validation & Reconciliation Alignment (`src/services/apiClient.ts`, `src/services/invoiceService.ts`, `src/services/apiMappers.ts`, `src/state/WorkspaceContext.tsx`, `src/components/invoices/DocumentPreview.tsx`, `src/pages/{InvoicesPage,ReviewCentrePage,SuppliersPage,SettingsPage}.tsx`, `tests/{apiClient,services}.test.ts`)**
+   - Aligned `computeArithmeticCheck` with backend `Decimal` GST reconciliation (`cessAmount`, `freightAmount`, `otherChargesAmount`, `POST_TAX_COMMERCIAL` discount, `roundOffAmount`, and workspace `roundingTolerance`) and wired `#page=N` fragment navigation into multi-page PDF previews.
+   - Required non-blank `Supplier Name *` + non-negative bounds + complete state reset + `Escape`-key handling in `InvoicesPage` manual invoice modal; fixed `ConfirmDialog` save error handling (`.catch(...)`), `Escape`/backdrop dismissal, and non-negative field bounds in `ReviewCentrePage`; added Indian GSTIN regex validation and `Escape`/backdrop dismissal in `SuppliersPage`.
+   - Fixed `SettingsPage` rounding tolerance validation (`0.00–10.00 INR`) and GSTIN/PAN validation, added **Account Security & Sessions** and **Workspace Team & Roles** (`membersBusy` lock + `ConfirmDialog` confirmation before member removal), and expanded `tests/apiClient.test.ts` & `tests/services.test.ts` (27/27 unit tests).
 
-4. **Documentation, Ops Runbooks & Release Gates (`docs/*.md`, `README.md`)**
-   - Authored `docs/CONFIGURATION.md`, `docs/OPERATIONS_AND_BACKUP_RUNBOOK.md`, `docs/SECURITY.md`, `docs/USER_AND_ADMIN_GUIDE.md`, `docs/COMMERCIAL_READINESS.md`, and `docs/RELEASE_CHECKLIST.md`, and synchronized `README.md`, `docs/API_CONTRACT.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md`, `docs/STATUS.md`, and `docs/NEXT_TASK.md`.
+4. **Documentation, Ops Runbooks & Commercial / Regulatory Gates (`docs/*.md`, `README.md`)**
+   - Authored/updated `docs/CONFIGURATION.md`, `docs/OPERATIONS_AND_BACKUP_RUNBOOK.md`, `docs/SECURITY.md`, `docs/USER_AND_ADMIN_GUIDE.md` (fixed `WORKSPACE_ADMIN`-only delete matrix), `docs/COMMERCIAL_READINESS.md` (added India DPDP Act 2023, 8-year GST retention, ICAI accountability boundaries, and target Pilot SLA framework), `docs/RELEASE_CHECKLIST.md`, `README.md`, `docs/API_CONTRACT.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md`, `docs/STATUS.md`, and `docs/NEXT_TASK.md`.
 
 ---
 
@@ -36,5 +36,5 @@
 
 ## Verification & Readiness Boundary
 
-- **Executed Locally (AI Studio Container):** `npm audit --omit=dev` (`0` vulnerabilities), `npm run lint`, `npm test` (`26/26`), `npm run build`, `VITE_DEMO_MODE=true npm run build` hard failure guard, `python3 -m compileall backend deploy/integration`, Python AST parse check on backend test files, and `verify_stack.py --help`.
+- **Executed Locally (AI Studio Container):** `npm audit --omit=dev` (`0` vulnerabilities), `npm run lint`, `npm test` (`27/27`), `npm run build`, `VITE_DEMO_MODE=true npm run build` hard failure guard, `python3 -m compileall backend deploy/integration`, Python AST parse check across all Python files, and `verify_stack.py --help`.
 - **NOT EXECUTED Locally (BLOCKED in Container):** `pytest` backend suite (`fastapi`/`sqlalchemy`/`pydantic`/`pytest` not installed), live PostgreSQL 16 `alembic upgrade head`, Docker Compose live-stack execution (`docker`, `postgres`, `clamd`, `minio` unavailable), and direct `git push` (`.git` directory and GitHub push token absent from container).

@@ -170,6 +170,7 @@ export function mapInvoiceSummaryDto(dto: InvoiceSummaryDto): Invoice {
     cessAmount: toMoneyNumber(dto.cessAmount),
     roundOffAmount: toMoneyNumber(dto.roundOffAmount),
     discountAmount: toMoneyNumber(dto.discountAmount),
+    discountMode: dto.discountMode,
     freightAmount: toMoneyNumber(dto.freightAmount),
     otherChargesAmount: toMoneyNumber(dto.otherChargesAmount),
     dueDate: dto.dueDate,

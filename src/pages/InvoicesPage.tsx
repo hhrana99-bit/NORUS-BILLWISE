@@ -194,6 +194,32 @@ export function InvoicesPage() {
     clearSupplierFilter();
   };
 
+  useEffect(() => {
+    if (!manualModalOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !manualCreating) {
+        event.preventDefault();
+        setManualModalOpen(false);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [manualModalOpen, manualCreating]);
+
+  const openManualModal = () => {
+    setManualSupplierName('');
+    setManualSupplierGstin('');
+    setManualInvoiceNumber('');
+    setManualInvoiceDate('');
+    setManualTaxable('0.00');
+    setManualCgst('0.00');
+    setManualSgst('0.00');
+    setManualIgst('0.00');
+    setManualTotal('0.00');
+    setManualError(null);
+    setManualModalOpen(true);
+  };
+
   const handleCreateManual = async (e: FormEvent) => {
     e.preventDefault();
     if (isDemoMode) return;
@@ -202,11 +228,30 @@ export function InvoicesPage() {
       setManualError('Invoice number is required.');
       return;
     }
+    if (!manualSupplierName.trim()) {
+      setManualError('Supplier name is required.');
+      return;
+    }
+
+    const numericAmounts = [
+      { label: 'Taxable amount', value: Number(manualTaxable || '0') },
+      { label: 'CGST amount', value: Number(manualCgst || '0') },
+      { label: 'SGST amount', value: Number(manualSgst || '0') },
+      { label: 'IGST amount', value: Number(manualIgst || '0') },
+      { label: 'Total amount', value: Number(manualTotal || '0') },
+    ];
+    for (const item of numericAmounts) {
+      if (!Number.isFinite(item.value) || item.value < 0) {
+        setManualError(`${item.label} must be zero or a positive number.`);
+        return;
+      }
+    }
+
     setManualCreating(true);
     try {
       const created = await createManualInvoice({
-        supplierName: manualSupplierName.trim() || undefined,
-        supplierGstin: manualSupplierGstin.trim() || undefined,
+        supplierName: manualSupplierName.trim(),
+        supplierGstin: manualSupplierGstin.trim().toUpperCase() || undefined,
         invoiceNumber: manualInvoiceNumber.trim(),
         invoiceDate: manualInvoiceDate || undefined,
         taxableAmount: manualTaxable || '0.00',
@@ -216,10 +261,6 @@ export function InvoicesPage() {
         totalAmount: manualTotal || '0.00',
       });
       setManualModalOpen(false);
-      setManualSupplierName('');
-      setManualSupplierGstin('');
-      setManualInvoiceNumber('');
-      setManualInvoiceDate('');
       selectInvoiceForReview(created.id);
     } catch (err) {
       setManualError(formatApiErrorMessage(err));
@@ -278,10 +319,7 @@ export function InvoicesPage() {
             type="button"
             disabled={!canCreateOrUpload}
             title={isDemoMode ? DEMO_MODE_DISABLED_ACTION_MESSAGE : undefined}
-            onClick={() => {
-              setManualError(null);
-              setManualModalOpen(true);
-            }}
+            onClick={openManualModal}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Plus className="h-4 w-4" />
@@ -642,10 +680,11 @@ export function InvoicesPage() {
                 </div>
                 <div>
                   <label className="block font-medium text-slate-700">
-                    Supplier Name
+                    Supplier Name *
                   </label>
                   <input
                     type="text"
+                    required
                     value={manualSupplierName}
                     onChange={(e) => setManualSupplierName(e.target.value)}
                     placeholder="Supplier Legal Name"
@@ -658,10 +697,11 @@ export function InvoicesPage() {
                   </label>
                   <input
                     type="text"
+                    maxLength={20}
                     value={manualSupplierGstin}
                     onChange={(e) => setManualSupplierGstin(e.target.value)}
                     placeholder="27AABCA1234M1Z5"
-                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono"
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono uppercase"
                   />
                 </div>
                 <div>
@@ -670,6 +710,7 @@ export function InvoicesPage() {
                   </label>
                   <input
                     type="number"
+                    min="0"
                     step="0.01"
                     value={manualTaxable}
                     onChange={(e) => setManualTaxable(e.target.value)}
@@ -682,6 +723,7 @@ export function InvoicesPage() {
                   </label>
                   <input
                     type="number"
+                    min="0"
                     step="0.01"
                     value={manualCgst}
                     onChange={(e) => setManualCgst(e.target.value)}
@@ -694,6 +736,7 @@ export function InvoicesPage() {
                   </label>
                   <input
                     type="number"
+                    min="0"
                     step="0.01"
                     value={manualSgst}
                     onChange={(e) => setManualSgst(e.target.value)}
@@ -706,6 +749,7 @@ export function InvoicesPage() {
                   </label>
                   <input
                     type="number"
+                    min="0"
                     step="0.01"
                     value={manualIgst}
                     onChange={(e) => setManualIgst(e.target.value)}
@@ -718,6 +762,7 @@ export function InvoicesPage() {
                   </label>
                   <input
                     type="number"
+                    min="0"
                     step="0.01"
                     value={manualTotal}
                     onChange={(e) => setManualTotal(e.target.value)}

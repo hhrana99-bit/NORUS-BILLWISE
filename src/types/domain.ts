@@ -266,6 +266,7 @@ export interface Invoice {
   cessAmount?: number;
   roundOffAmount?: number;
   discountAmount?: number;
+  discountMode?: string;
   freightAmount?: number;
   otherChargesAmount?: number;
   dueDate?: string | null;

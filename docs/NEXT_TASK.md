@@ -6,7 +6,7 @@
    - Synchronize workspace changes to `https://github.com/hhrana99-bit/NORUS-BILLWISE` (`main`).
    - Verify `git ls-files deploy/.env.compose.example deploy/env.staging.example deploy/env.production.example` shows all three templates tracked on `main` (if AI Studio sync skips dotfile `deploy/.env.compose.example`, add it explicitly with `git add deploy/.env.compose.example` from a local clone).
 2. **Confirm GitHub Actions CI Green on Release Candidate Commit:**
-   - Verify both `verify-frontend` (`npm run lint`, `npm test`, `npm run build`, `VITE_DEMO_MODE=true` hard fail) and `verify-backend` (`alembic upgrade head`, `pytest -v -ra` including new `test_config.py` and `test_change_password_*` tests) pass on `main`.
+   - Verify both `verify-frontend` (`npm run lint`, `npm test` 27/27, `npm run build`, `VITE_DEMO_MODE=true` hard fail) and `verify-backend` (`alembic upgrade head`, `pytest -v -ra` including `test_config.py`, `test_change_password_*`, and `test_change_password_rate_limit_*` tests) pass on `main`.
 3. **Execute Live Docker Compose Integration Suite (`deploy/integration/run-compose-e2e.sh`):**
    - Run on a Linux/macOS host with Docker + Compose against live `postgres:16`, `clamd`, and `minio` using synthetic files only, confirming `/api/v1/ready` (`200`), `ops-health-summary` (`0`), PDF streaming, human sign-off, CSV export, and EICAR malware rejection.
 

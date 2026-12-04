@@ -279,8 +279,10 @@ export function DocumentPreview({
               className="mx-auto min-w-[260px] transition-[width,height] duration-150"
             >
               <iframe
-                key={`${invoice.id}-${zoom}`}
-                src={remotePreviewUrl}
+                key={`${invoice.id}-${zoom}-${page}`}
+                src={
+                  page > 1 ? `${remotePreviewUrl}#page=${page}` : remotePreviewUrl
+                }
                 sandbox="allow-same-origin"
                 title={invoice.documentFileName}
                 className="h-full w-full rounded-lg border border-slate-200 bg-white"

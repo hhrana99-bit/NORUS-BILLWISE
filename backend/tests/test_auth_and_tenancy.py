@@ -2210,4 +2210,86 @@ def test_change_password_rotates_current_session_revokes_siblings_and_enforces_c
     assert new_login.status_code == 200
 
 
+def test_change_password_rate_limit_enforced_without_locking_unrelated_users(
+    pg_test_url: str,
+) -> None:
+    clean_engine = create_engine(pg_test_url, pool_pre_ping=True)
+    with clean_engine.begin() as conn:
+        conn.execute(text("DELETE FROM auth_rate_limit_buckets"))
+    clean_engine.dispose()
 
+    rl_settings = Settings(
+        _env_file=None,
+        app_env="test",
+        database_url=pg_test_url,
+        jwt_secret_key=TEST_JWT_SECRET,
+        cookie_secure=False,
+        cors_origins=["http://localhost:3000"],
+        trusted_proxies=["10.0.0.0/8"],
+        rate_limit_enabled=True,
+        rate_limit_window_seconds=60,
+        login_rate_limit_max_attempts=2,
+        register_rate_limit_max_attempts=20,
+        refresh_rate_limit_max_attempts=20,
+    )
+
+    class _PeerIpWrapper:
+        def __init__(self, inner_app: object, peer_ip: str) -> None:
+            self._inner_app = inner_app
+            self._peer_ip = peer_ip
+
+        async def __call__(self, scope: dict, receive: object, send: object) -> None:
+            if scope.get("type") == "http":
+                patched = dict(scope)
+                patched["client"] = (self._peer_ip, 50000)
+                await self._inner_app(patched, receive, send)  # type: ignore[misc]
+                return
+            await self._inner_app(scope, receive, send)  # type: ignore[misc]
+
+    app = create_app(rl_settings)
+    with TestClient(app):
+        client_a = TestClient(
+            _PeerIpWrapper(app, "10.0.0.5"),
+            headers={"X-Forwarded-For": "203.0.113.44"},
+        )
+        _register_user(client_a, prefix="rl_pw_a", org_name="Rate Limit Firm A")
+
+        for _ in range(2):
+            resp = client_a.post(
+                "/api/v1/auth/change-password",
+                headers={**_csrf_headers(client_a), "X-Forwarded-For": "203.0.113.44"},
+                json={
+                    "currentPassword": "WrongCurrent!2026",
+                    "newPassword": "UpdatedStrongPass!2027",
+                },
+            )
+            assert resp.status_code == 401
+
+        blocked = client_a.post(
+            "/api/v1/auth/change-password",
+            headers={**_csrf_headers(client_a), "X-Forwarded-For": "203.0.113.44"},
+            json={
+                "currentPassword": "StrongPractice!2026",
+                "newPassword": "UpdatedStrongPass!2027",
+            },
+        )
+        assert blocked.status_code == 429
+        assert blocked.json()["error"]["code"] == "RATE_LIMITED"
+        assert int(blocked.headers["Retry-After"]) >= 1
+
+        # Separate IP / unrelated user remains unaffected
+        client_b = TestClient(
+            _PeerIpWrapper(app, "10.0.0.5"),
+            headers={"X-Forwarded-For": "198.51.100.77"},
+        )
+        _register_user(client_b, prefix="rl_pw_b", org_name="Rate Limit Firm B")
+        allowed = client_b.post(
+            "/api/v1/auth/change-password",
+            headers={**_csrf_headers(client_b), "X-Forwarded-For": "198.51.100.77"},
+            json={
+                "currentPassword": "StrongPractice!2026",
+                "newPassword": "UpdatedStrongPass!2027",
+            },
+        )
+        assert allowed.status_code == 200
+        assert allowed.json()["changed"] is True

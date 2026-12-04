@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Card, CardHeader } from '../components/common/Card';
+import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { DEMO_MODE_DISABLED_ACTION_MESSAGE } from '../config/demoMode';
 import {
   apiClient,
@@ -65,6 +66,9 @@ export function SettingsPage() {
   );
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<WorkspaceRole>('REVIEWER');
+  const [membersBusy, setMembersBusy] = useState(false);
+  const [pendingRemoveMember, setPendingRemoveMember] =
+    useState<WorkspaceMembershipDto | null>(null);
 
   const isWorkspaceAdmin =
     !isDemoMode && activeWorkspaceRole === 'WORKSPACE_ADMIN';
@@ -120,6 +124,25 @@ export function SettingsPage() {
     if (isDemoMode || !isWorkspaceAdmin) return;
     setSaveError(null);
 
+    const cleanLegalName = form.legalEntityName.trim();
+    if (!cleanLegalName) {
+      setSaveError('Legal entity name is required.');
+      return;
+    }
+    const cleanGstin = form.companyGstin.trim().toUpperCase();
+    if (
+      cleanGstin &&
+      !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(cleanGstin)
+    ) {
+      setSaveError('Company GSTIN must be a valid 15-character Indian GSTIN.');
+      return;
+    }
+    const cleanPan = form.companyPan.trim().toUpperCase();
+    if (cleanPan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan)) {
+      setSaveError('Company PAN must be a valid 10-character Indian PAN.');
+      return;
+    }
+
     const parsedTolerance = Number(roundingInput);
     if (
       !Number.isFinite(parsedTolerance) ||
@@ -132,9 +155,9 @@ export function SettingsPage() {
 
     try {
       await updateSettingsAction({
-        legalEntityName: form.legalEntityName.trim(),
-        companyGstin: form.companyGstin.trim() || null,
-        companyPan: form.companyPan.trim() || null,
+        legalEntityName: cleanLegalName,
+        companyGstin: cleanGstin || null,
+        companyPan: cleanPan || null,
         registeredAddress: form.registeredAddress.trim(),
         enableDuplicateWarnings: form.enableDuplicateWarnings,
         autoFlagTaxMismatch: form.autoFlagTaxMismatch,
@@ -189,7 +212,7 @@ export function SettingsPage() {
 
   const handleAddMember = async (e: FormEvent) => {
     e.preventDefault();
-    if (!isWorkspaceAdmin || !activeWorkspaceId) return;
+    if (!isWorkspaceAdmin || !activeWorkspaceId || membersBusy) return;
     setMembersError(null);
     setMembersActionNotice(null);
 
@@ -199,6 +222,7 @@ export function SettingsPage() {
       return;
     }
 
+    setMembersBusy(true);
     try {
       await apiClient.addWorkspaceMembership(activeWorkspaceId, {
         email: trimmedEmail,
@@ -209,6 +233,8 @@ export function SettingsPage() {
       await loadMemberships();
     } catch (err) {
       setMembersError(formatApiErrorMessage(err));
+    } finally {
+      setMembersBusy(false);
     }
   };
 
@@ -216,9 +242,10 @@ export function SettingsPage() {
     membershipId: string,
     payload: { role?: WorkspaceRole; status?: 'ACTIVE' | 'SUSPENDED' }
   ) => {
-    if (!isWorkspaceAdmin || !activeWorkspaceId) return;
+    if (!isWorkspaceAdmin || !activeWorkspaceId || membersBusy) return;
     setMembersError(null);
     setMembersActionNotice(null);
+    setMembersBusy(true);
     try {
       await apiClient.updateWorkspaceMembership(
         activeWorkspaceId,
@@ -229,6 +256,8 @@ export function SettingsPage() {
       await loadMemberships();
     } catch (err) {
       setMembersError(formatApiErrorMessage(err));
+    } finally {
+      setMembersBusy(false);
     }
   };
 
@@ -236,15 +265,18 @@ export function SettingsPage() {
     membershipId: string,
     memberEmail: string
   ) => {
-    if (!isWorkspaceAdmin || !activeWorkspaceId) return;
+    if (!isWorkspaceAdmin || !activeWorkspaceId || membersBusy) return;
     setMembersError(null);
     setMembersActionNotice(null);
+    setMembersBusy(true);
     try {
       await apiClient.removeWorkspaceMembership(activeWorkspaceId, membershipId);
       setMembersActionNotice(`Removed ${memberEmail} from workspace.`);
       await loadMemberships();
     } catch (err) {
       setMembersError(formatApiErrorMessage(err));
+    } finally {
+      setMembersBusy(false);
     }
   };
 
@@ -889,7 +921,7 @@ export function SettingsPage() {
                     </div>
                     <button
                       type="submit"
-                      disabled={mutationInFlight}
+                      disabled={mutationInFlight || membersBusy}
                       className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                     >
                       <UserPlus className="h-3.5 w-3.5" />
@@ -927,13 +959,14 @@ export function SettingsPage() {
                               <>
                                 <select
                                   aria-label={`Role for ${m.email}`}
+                                  disabled={membersBusy}
                                   value={m.role}
                                   onChange={(e) =>
                                     void handleUpdateMembership(m.id, {
                                       role: e.target.value as WorkspaceRole,
                                     })
                                   }
-                                  className="h-8 rounded border border-slate-200 bg-white px-2 text-[11px] text-slate-800"
+                                  className="h-8 rounded border border-slate-200 bg-white px-2 text-[11px] text-slate-800 disabled:opacity-50"
                                 >
                                   {WORKSPACE_ROLE_OPTIONS.map((roleOpt) => (
                                     <option key={roleOpt} value={roleOpt}>
@@ -943,6 +976,7 @@ export function SettingsPage() {
                                 </select>
                                 <button
                                   type="button"
+                                  disabled={membersBusy}
                                   onClick={() =>
                                     void handleUpdateMembership(m.id, {
                                       status:
@@ -951,7 +985,7 @@ export function SettingsPage() {
                                           : 'ACTIVE',
                                     })
                                   }
-                                  className={`h-8 rounded border px-2 text-[11px] font-medium ${
+                                  className={`h-8 rounded border px-2 text-[11px] font-medium disabled:opacity-50 ${
                                     m.status === 'ACTIVE'
                                       ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                                       : 'border-amber-200 bg-amber-50 text-amber-800'
@@ -961,11 +995,11 @@ export function SettingsPage() {
                                 </button>
                                 <button
                                   type="button"
+                                  disabled={membersBusy}
                                   title="Remove member"
-                                  onClick={() =>
-                                    void handleRemoveMembership(m.id, m.email)
-                                  }
-                                  className="inline-flex h-8 w-8 items-center justify-center rounded border border-slate-200 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+                                  aria-label={`Remove ${m.email} from workspace`}
+                                  onClick={() => setPendingRemoveMember(m)}
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded border border-slate-200 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
@@ -986,6 +1020,34 @@ export function SettingsPage() {
           </div>
         </Card>
       </div>
+
+      <ConfirmDialog
+        open={pendingRemoveMember !== null}
+        tone="danger"
+        title="Remove Workspace Member?"
+        description={
+          pendingRemoveMember ? (
+            <p>
+              Remove{' '}
+              <span className="font-semibold text-slate-900">
+                {pendingRemoveMember.fullName}
+              </span>{' '}
+              (<span className="font-mono">{pendingRemoveMember.email}</span>)
+              from this workspace? Existing audit records remain intact.
+            </p>
+          ) : null
+        }
+        cancelLabel="Keep Member"
+        confirmLabel="Remove Member"
+        onCancel={() => setPendingRemoveMember(null)}
+        onConfirm={() => {
+          const target = pendingRemoveMember;
+          setPendingRemoveMember(null);
+          if (target) {
+            void handleRemoveMembership(target.id, target.email);
+          }
+        }}
+      />
     </div>
   );
 }

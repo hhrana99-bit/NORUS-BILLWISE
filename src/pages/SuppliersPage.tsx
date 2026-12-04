@@ -7,7 +7,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { StatusBadge } from '../components/common/Badge';
 import { Card } from '../components/common/Card';
 import { EmptyState } from '../components/common/EmptyState';
@@ -85,6 +85,18 @@ export function SuppliersPage() {
     setModalOpen(true);
   };
 
+  useEffect(() => {
+    if (!modalOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !submitting) {
+        event.preventDefault();
+        setModalOpen(false);
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [modalOpen, submitting]);
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (isDemoMode) return;
@@ -92,12 +104,20 @@ export function SuppliersPage() {
       setFormError('Supplier name is required.');
       return;
     }
+    const cleanGstin = gstin.trim().toUpperCase();
+    if (
+      cleanGstin &&
+      !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(cleanGstin)
+    ) {
+      setFormError('GSTIN must be a valid 15-character Indian GSTIN.');
+      return;
+    }
     setFormError(null);
     setSubmitting(true);
     try {
       const payload = {
         name: name.trim(),
-        gstin: gstin.trim() || null,
+        gstin: cleanGstin || null,
         category: category.trim() || 'General Vendor',
         email: email.trim() || null,
         status: mapUiSupplierStatusToApi(status),
@@ -295,6 +315,11 @@ export function SuppliersPage() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="supplier-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !submitting) {
+              setModalOpen(false);
+            }
+          }}
         >
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white shadow-xl">
             <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
@@ -334,10 +359,11 @@ export function SuppliersPage() {
                   </label>
                   <input
                     type="text"
+                    maxLength={15}
                     value={gstin}
                     onChange={(e) => setGstin(e.target.value)}
                     placeholder="27AABCA1234M1Z5"
-                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono"
+                    className="mt-1 h-9 w-full rounded-lg border border-slate-200 px-3 font-mono uppercase"
                   />
                 </div>
                 <div>

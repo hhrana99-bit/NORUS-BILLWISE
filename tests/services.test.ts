@@ -112,6 +112,46 @@ test('detectDuplicateWarning and computeArithmeticCheck identify duplicates and 
   assert.equal(balanced.difference, 0);
 });
 
+test('computeArithmeticCheck incorporates cess, freight, other charges, post-tax discount, round-off, and workspace tolerance', () => {
+  const extendedBalanced = computeArithmeticCheck(
+    {
+      taxableAmount: 10000,
+      cgst: 900,
+      sgst: 900,
+      igst: 0,
+      cessAmount: 200,
+      freightAmount: 150,
+      otherChargesAmount: 50,
+      discountAmount: 100,
+      discountMode: 'POST_TAX_COMMERCIAL',
+      roundOffAmount: -0.4,
+      totalAmount: 12100,
+    },
+    1.0
+  );
+  assert.equal(extendedBalanced.expectedTotal, 12099.6);
+  assert.equal(extendedBalanced.difference, 0.4);
+  assert.equal(extendedBalanced.isBalanced, true);
+
+  const beyondTolerance = computeArithmeticCheck(
+    {
+      taxableAmount: 10000,
+      cgst: 900,
+      sgst: 900,
+      igst: 0,
+      cessAmount: 200,
+      discountAmount: 100,
+      discountMode: 'PRE_TAX',
+      roundOffAmount: 0,
+      totalAmount: 12001.5,
+    },
+    1.0
+  );
+  assert.equal(beyondTolerance.expectedTotal, 12000);
+  assert.equal(beyondTolerance.difference, 1.5);
+  assert.equal(beyondTolerance.isBalanced, false);
+});
+
 test('sanitizeCsvCell neutralizes formula injection prefixes while preserving normal text and numbers', () => {
   assert.equal(sanitizeCsvCell('=SUM(A1:A2)'), "'=SUM(A1:A2)");
   assert.equal(sanitizeCsvCell('+cmd|"/C calc"!A0'), "\"'+cmd|\"\"/C calc\"\"!A0\"");

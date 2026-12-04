@@ -127,6 +127,19 @@ export function ReviewCentrePage() {
   }, [setHasUnsavedReviewChanges]);
 
   useEffect(() => {
+    if (!verifyDialogOpen && !resolvingFlag && !reopenDialogOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || mutationInFlight) return;
+      event.preventDefault();
+      if (verifyDialogOpen) setVerifyDialogOpen(false);
+      if (resolvingFlag) setResolvingFlag(null);
+      if (reopenDialogOpen) setReopenDialogOpen(false);
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [verifyDialogOpen, resolvingFlag, reopenDialogOpen, mutationInFlight]);
+
+  useEffect(() => {
     if (!hasUnsavedChanges) return;
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
@@ -179,7 +192,8 @@ export function ReviewCentrePage() {
   const canEditFields =
     !isDemoMode && !isViewer && !isVerifiedLocked && !isUploaderFlagLocked;
 
-  const check = computeArithmeticCheck(draft);
+  const roundingTolerance = settings.roundingTolerance ?? 1;
+  const check = computeArithmeticCheck(draft, roundingTolerance);
   const openFlags = (draft.reviewFlags ?? []).filter(
     (f) => f.status === 'OPEN'
   );
@@ -213,7 +227,7 @@ export function ReviewCentrePage() {
     rawValue: string
   ) => {
     const parsed = rawValue === '' ? 0 : Number(rawValue);
-    if (Number.isNaN(parsed)) return;
+    if (!Number.isFinite(parsed) || parsed < 0) return;
     setDraft((prev) =>
       prev
         ? {
@@ -244,10 +258,25 @@ export function ReviewCentrePage() {
     );
   };
 
+  const validateDraftBeforeSave = (target: Invoice): string | null => {
+    if (!target.supplierName.trim()) {
+      return 'Supplier name cannot be blank.';
+    }
+    if (!target.invoiceNumber.trim()) {
+      return 'Invoice number cannot be blank.';
+    }
+    return null;
+  };
+
   const handleSaveChanges = async () => {
     if (isDemoMode || !currentInvoice || !canEditFields) return;
     setActionError(null);
     setFeedbackBanner('');
+    const validationError = validateDraftBeforeSave(draft);
+    if (validationError) {
+      setActionError(validationError);
+      return;
+    }
     try {
       await saveInvoiceChanges(currentInvoice, draft);
       setFeedbackBanner('Changes saved to database.');
@@ -286,6 +315,14 @@ export function ReviewCentrePage() {
     if (openFlags.length > 0 && verifyResolveOpenFlags && !verifyFlagNote.trim()) {
       setActionError('Provide a flag resolution note to resolve open flags.');
       return;
+    }
+
+    if (hasUnsavedChanges) {
+      const validationError = validateDraftBeforeSave(draft);
+      if (validationError) {
+        setActionError(validationError);
+        return;
+      }
     }
 
     try {
@@ -758,15 +795,11 @@ export function ReviewCentrePage() {
                   Tax &amp; Amount Reconciliation (INR)
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Server &amp; live check: Taxable + CGST + SGST + IGST
+                  Server &amp; live check: Taxable + GST + Cess + Charges +
+                  Round-off (tolerance ±{formatINR(roundingTolerance)})
                 </p>
               </div>
-              {!settings.autoFlagTaxMismatch && !hasServerVariance ? (
-                <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                  Totals Reconciled
-                </span>
-              ) : !hasServerVariance ? (
+              {!hasServerVariance ? (
                 <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
                   <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
                   Totals Reconciled
@@ -801,6 +834,7 @@ export function ReviewCentrePage() {
                 </div>
                 <input
                   type="number"
+                  min="0"
                   step="0.01"
                   disabled={!canEditFields}
                   value={draft.taxableAmount}
@@ -823,6 +857,7 @@ export function ReviewCentrePage() {
                 </div>
                 <input
                   type="number"
+                  min="0"
                   step="0.01"
                   disabled={!canEditFields}
                   value={draft.cgst}
@@ -843,6 +878,7 @@ export function ReviewCentrePage() {
                 </div>
                 <input
                   type="number"
+                  min="0"
                   step="0.01"
                   disabled={!canEditFields}
                   value={draft.sgst}
@@ -863,6 +899,7 @@ export function ReviewCentrePage() {
                 </div>
                 <input
                   type="number"
+                  min="0"
                   step="0.01"
                   disabled={!canEditFields}
                   value={draft.igst}
@@ -883,6 +920,7 @@ export function ReviewCentrePage() {
                 </div>
                 <input
                   type="number"
+                  min="0"
                   step="0.01"
                   disabled={!canEditFields}
                   value={draft.totalAmount}
@@ -1033,6 +1071,11 @@ export function ReviewCentrePage() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="verify-dialog-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !mutationInFlight) {
+              setVerifyDialogOpen(false);
+            }
+          }}
         >
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl">
             <h3
@@ -1145,6 +1188,11 @@ export function ReviewCentrePage() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="resolve-flag-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !mutationInFlight) {
+              setResolvingFlag(null);
+            }
+          }}
         >
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl text-xs">
             <h3
@@ -1234,6 +1282,11 @@ export function ReviewCentrePage() {
           role="dialog"
           aria-modal="true"
           aria-labelledby="reopen-dialog-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !mutationInFlight) {
+              setReopenDialogOpen(false);
+            }
+          }}
         >
           <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 shadow-xl text-xs">
             <h3
@@ -1306,11 +1359,22 @@ export function ReviewCentrePage() {
           commitPendingNavigation();
         }}
         onConfirm={() => {
-          if (currentInvoice) {
-            void saveInvoiceChanges(currentInvoice, draft).then(() => {
-              commitPendingNavigation();
-            });
+          if (!currentInvoice) return;
+          const validationError = validateDraftBeforeSave(draft);
+          if (validationError) {
+            cancelPendingNavigation();
+            setActionError(validationError);
+            return;
           }
+          setActionError(null);
+          void saveInvoiceChanges(currentInvoice, draft)
+            .then(() => {
+              commitPendingNavigation();
+            })
+            .catch((err) => {
+              cancelPendingNavigation();
+              setActionError(formatApiErrorMessage(err));
+            });
         }}
       />
 

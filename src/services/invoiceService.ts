@@ -31,23 +31,50 @@ export function normalizeSupplierName(name: string): string {
   return name.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
-export function computeArithmeticCheck(invoice: {
-  taxableAmount: number;
-  cgst: number;
-  sgst: number;
-  igst: number;
-  totalAmount: number;
-}): { expectedTotal: number; difference: number; isBalanced: boolean } {
-  const expectedTotal =
-    Number(invoice.taxableAmount) +
-    Number(invoice.cgst) +
-    Number(invoice.sgst) +
-    Number(invoice.igst);
+export function computeArithmeticCheck(
+  invoice: {
+    taxableAmount: number;
+    cgst: number;
+    sgst: number;
+    igst: number;
+    totalAmount: number;
+    cessAmount?: number;
+    freightAmount?: number;
+    otherChargesAmount?: number;
+    discountAmount?: number;
+    discountMode?: string;
+    roundOffAmount?: number;
+  },
+  roundingTolerance = 0
+): { expectedTotal: number; difference: number; isBalanced: boolean } {
+  const effectiveDiscount =
+    invoice.discountMode === 'POST_TAX_COMMERCIAL'
+      ? Number(invoice.discountAmount ?? 0)
+      : 0;
+  const expectedTotal = Number(
+    (
+      Number(invoice.taxableAmount) -
+      effectiveDiscount +
+      Number(invoice.cgst) +
+      Number(invoice.sgst) +
+      Number(invoice.igst) +
+      Number(invoice.cessAmount ?? 0) +
+      Number(invoice.freightAmount ?? 0) +
+      Number(invoice.otherChargesAmount ?? 0) +
+      Number(invoice.roundOffAmount ?? 0)
+    ).toFixed(2)
+  );
   const difference = Number((Number(invoice.totalAmount) - expectedTotal).toFixed(2));
+  const safeTolerance = Number.isFinite(roundingTolerance)
+    ? Math.max(0, roundingTolerance)
+    : 0;
   return {
     expectedTotal,
     difference,
-    isBalanced: Math.abs(difference) < 0.01,
+    isBalanced:
+      safeTolerance > 0
+        ? Math.abs(difference) <= safeTolerance + 1e-9
+        : Math.abs(difference) < 0.01,
   };
 }
 
