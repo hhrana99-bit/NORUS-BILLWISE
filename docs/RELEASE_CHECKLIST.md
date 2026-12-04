@@ -1,6 +1,6 @@
 # RELEASE READINESS CHECKLIST — NORUS BILLWISE
 
-> **Release Verdict Policy:** Do NOT authorize real-customer production traffic until Gates **A through G** are all marked `PASS` with executed evidence. Local AI Studio sandbox verification leaves **Gate B** (GitHub CI PostgreSQL 16 + pytest) and **Gate C** (live Docker Compose E2E + cloud infra) pending external execution.
+> **Release Verdict Policy:** Do NOT authorize real-customer production traffic until Gates **A through G** are all marked `PASS` with executed evidence. Currently, **Gate A** is locally verified, **Gate B** passed on remote `main` `0b7d501214` (CI **#46**) pending synchronization of `deploy/.env.compose.example` + Task 008 doc updates, and **Gates C through G** remain open externally (`Staging Pilot: NOT READY`, `PRODUCTION DEPLOYMENT: NOT AUTHORIZED`).
 
 ---
 
@@ -10,15 +10,12 @@
 - [x] `npm run build` succeeds cleanly with `VITE_DEMO_MODE=false`
 - [x] `VITE_DEMO_MODE=true npm run build` aborts non-zero (hard production demo guard verified)
 - [x] `npm audit --omit=dev` reports `0` runtime vulnerabilities
-- [x] Zero `bun.lock` or unintended lockfiles tracked
+- [x] Zero `bun.lock` or unintended lockfiles tracked on `main` (`package-lock.json` preserved)
 
 ## Gate B — Backend Code, Database & CI (Run in GitHub Actions CI)
-- [ ] Push updated workspace (including `deploy/.env.compose.example`, `deploy/env.*.example`) to GitHub `main`
-- [ ] GitHub Actions `verify-frontend` job passes on latest commit
-- [ ] GitHub Actions `verify-backend` job passes cleanly against `postgres:16`:
-  - `python3 -m compileall backend deploy/integration`
-  - `alembic upgrade head` (`0001` -> `0005_pilot_invitations`)
-  - `pytest -v -ra` (all existing 180+ tests + new `test_config.py` & `test_auth_and_tenancy.py` `change-password` tests green)
+- [x] GitHub Actions CI **#46** (`0b7d5012148d44cf0819ba317de7806853d8dd89`) `verify-frontend` and `verify-backend` passed cleanly for Task 007 (`compileall`, `NoDecode` & `Settings`, `postgres:16` `alembic upgrade head`, `pytest -v -ra`)
+- [ ] Publish remaining `deploy/.env.compose.example` + Task 008 documentation updates (`docs/STATUS.md`, `docs/NEXT_TASK.md`, `docs/RELEASE_CHECKLIST.md`) to GitHub `main`
+- [ ] Confirm GitHub Actions CI passes on the updated commit containing `deploy/.env.compose.example`
 
 ## Gate C — Live Container Stack E2E (Run on Docker Host)
 - [ ] `bash deploy/integration/run-compose-e2e.sh` passes end-to-end against live `postgres:16`, `clamd`, `minio`, `migrate`, `backend`, `worker`, and `frontend` Nginx proxy using synthetic data only
@@ -31,7 +28,8 @@
 - [x] `Settings` rejects `S3_SERVER_SIDE_ENCRYPTION=none` in `production`
 - [x] Authenticated `POST /api/v1/auth/change-password` enforces Argon2id verification, CSRF, rate-limit, current cookie rotation, and sibling session revocation
 - [x] `SettingsPage` rounding tolerance matches DB constraint (`0.00..10.00`), exposes password rotation, `Sign Out All`, and RBAC Workspace Team management
-- [ ] Live cloud staging provisioned with TLS 1.2+ edge termination, `APP_ENV=staging|production`, `COOKIE_SECURE=true`, HSTS, and managed secret injection
+- [x] Nginx config templates validated cleanly via `/usr/sbin/nginx -t` for both plain HTTP Compose and TLS HSTS profiles
+- [ ] Live cloud staging provisioned with TLS 1.2+ edge termination, `APP_ENV=staging|production`, `COOKIE_SECURE=true`, HSTS, narrow `TRUSTED_PROXIES`, and managed secret injection
 
 ## Gate E — Backup, PITR & Operations Readiness
 - [x] Operational runbook documented (`docs/OPERATIONS_AND_BACKUP_RUNBOOK.md`)
